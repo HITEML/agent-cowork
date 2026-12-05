@@ -1,6 +1,33 @@
 import { openJobStream } from "../api.js";
 import { escapeHtml, formatClockTime, formatRelativeTime } from "../markdown.js";
 
+const JOB_STATUS_LABELS = {
+  queued: "排队中",
+  running: "运行中",
+  completed: "已完成",
+  failed: "失败",
+  cancelled: "已取消",
+};
+
+const ROLE_SHORT_LABELS = {
+  leader: "Leader 统筹",
+  designer: "Designer 架构",
+  operator_frontend: "Operator 前端",
+  operator_backend: "Operator 后端",
+  writer: "Writer 文档",
+  reviewer_dual: "Reviewer 双审",
+  reviewer_claude: "Reviewer Claude",
+  reviewer_gpt: "Reviewer GPT",
+};
+
+function formatJobStatus(status) {
+  return JOB_STATUS_LABELS[status] || status || "未知";
+}
+
+function formatRoleLabel(role) {
+  return ROLE_SHORT_LABELS[role] || role || "";
+}
+
 function jobPillClass(status) {
   switch (status) {
     case "running":
@@ -28,7 +55,7 @@ export function createTerminal(container, ctx) {
   let historyExpanded = true;
   let cancelling = false;
 
-  // Build persistent DOM skeleton so incremental log appending doesn't thrash layout.
+  // 构建持久化 DOM 骨架，保证增量追加日志时不抖动布局
   container.innerHTML = `
     <div class="terminal-header" id="term-header"></div>
     <div class="job-history-strip" id="term-history"></div>
@@ -89,14 +116,14 @@ export function createTerminal(container, ctx) {
     const filtered = logs.filter(passesFilter);
     if (!connectedJobId) {
       logsEl.innerHTML =
-        '<div class="empty-state"><span class="empty-state-title">No job selected</span><span>Dispatch any role from the pipeline or triage board to stream live logs.</span></div>';
+        '<div class="empty-state"><span class="empty-state-title">未选中任务</span><span>从上方流水线或审查分流板派发任意角色任务，即可在此实时查看 SSE 日志流。</span></div>';
       return;
     }
     if (filtered.length === 0) {
       const msg =
         logs.length === 0
-          ? "Waiting for log output..."
-          : `No lines match filter "${streamFilter}".`;
+          ? "正在等待日志输出..."
+          : `当前筛选（${streamFilter}）下暂无日志行。`;
       logsEl.innerHTML = `<div class="empty-state"><span>${escapeHtml(msg)}</span></div>`;
       return;
     }
@@ -116,7 +143,6 @@ export function createTerminal(container, ctx) {
     logs.push(entry);
 
     if (!passesFilter(entry)) return;
-    // Remove empty state placeholder if present
     const empty = logsEl.querySelector(".empty-state");
     if (empty) empty.remove();
     logsEl.appendChild(formatLogLineNode(entry));
@@ -160,13 +186,12 @@ export function createTerminal(container, ctx) {
           renderHeader();
         },
         onError() {
-          // If stream closes abnormally while still running, show subtle system note.
           if (liveJobMeta && (liveJobMeta.status === "running" || liveJobMeta.status === "queued")) {
             appendLogEntry({
               seq: -Date.now(),
               ts: new Date().toISOString(),
               stream: "system",
-              text: "[stream] Connection interrupted; browser EventSource will retry if job is active.",
+              text: "[SSE] 日志流连接中断，若任务仍在运行浏览器将自动尝试重连。",
             });
           }
         },
@@ -193,16 +218,16 @@ export function createTerminal(container, ctx) {
 
     headerEl.innerHTML = `
       <div class="terminal-title">
-        <span>Live SSE Terminal</span>
+        <span>实时 SSE 日志终端</span>
         <span class="pill ${runningCount > 0 ? "pill-running" : "pill-muted"} mono">
-          ${runningCount > 0 ? `<span class="dot dot-pulse"></span>${runningCount} running` : `${jobs.length} jobs`}
+          ${runningCount > 0 ? `<span class="dot dot-pulse"></span>${runningCount} 运行中` : `共 ${jobs.length} 条`}
         </span>
       </div>
       <div class="terminal-controls">
         <button type="button" class="btn btn-xs" id="btn-toggle-history">
-          ${historyExpanded ? "Hide History" : `Jobs (${jobs.length})`}
+          ${historyExpanded ? "收起历史任务" : `历史任务（${jobs.length}）`}
         </button>
-        <button type="button" class="btn btn-xs" id="btn-refresh-jobs" title="Reload job list">
+        <button type="button" class="btn btn-xs" id="btn-refresh-jobs" title="刷新任务列表">
           &#8635;
         </button>
       </div>
@@ -227,7 +252,7 @@ export function createTerminal(container, ctx) {
 
     if (jobs.length === 0) {
       historyEl.innerHTML =
-        '<div style="padding:8px;text-align:center;color:var(--text-muted);font-size:11.5px;">No jobs executed for this project yet.</div>';
+        '<div style="padding:8px;text-align:center;color:var(--text-muted);font-size:11.5px;">当前项目暂无历史执行任务。</div>';
       return;
     }
 
@@ -242,15 +267,15 @@ export function createTerminal(container, ctx) {
             data-select-job="${escapeHtml(job.job_id)}"
           >
             <span class="job-row-left">
-              <span class="pill ${jobPillClass(job.status)}">
+              <span class="pill ${jobPillClass(job.status)}" title="${escapeHtml(job.role)} · ${escapeHtml(formatJobStatus(job.status))}">
                 <span class="dot ${isLive ? "dot-pulse" : ""}"></span>
-                ${escapeHtml(job.role)}
+                ${escapeHtml(formatRoleLabel(job.role))}
               </span>
               <span class="job-row-preview">${escapeHtml(job.prompt_preview || job.job_id)}</span>
             </span>
             <span class="job-row-right">
               ${job.review_tag_id ? `<span class="pill pill-warning">${escapeHtml(job.review_tag_id)}</span>` : ""}
-              ${job.exit_code !== null && job.exit_code !== undefined ? `<span>ec:${escapeHtml(job.exit_code)}</span>` : ""}
+              ${job.exit_code !== null && job.exit_code !== undefined ? `<span>退出码:${escapeHtml(job.exit_code)}</span>` : ""}
               <span>${escapeHtml(formatRelativeTime(job.created_at))}</span>
             </span>
           </button>
@@ -286,15 +311,15 @@ export function createTerminal(container, ctx) {
         <div class="terminal-meta-chips">
           <span class="pill ${jobPillClass(job.status)}">
             <span class="dot ${isCancellable ? "dot-pulse" : ""}"></span>
-            ${escapeHtml(job.status)}
+            ${escapeHtml(formatJobStatus(job.status))}
           </span>
-          <span class="chip">${escapeHtml(job.role)}</span>
+          <span class="chip" title="角色标识：${escapeHtml(job.role)}">${escapeHtml(formatRoleLabel(job.role))}</span>
           <span class="chip ${job.fallback_used ? "chip-fallback" : ""}" title="${escapeHtml(job.fallback_reason || "")}">
             ${escapeHtml(job.transport)} · ${escapeHtml(job.model)}
           </span>
           ${
             job.exit_code !== null && job.exit_code !== undefined
-              ? `<span class="chip">exit=${escapeHtml(job.exit_code)}</span>`
+              ? `<span class="chip">退出码=${escapeHtml(job.exit_code)}</span>`
               : ""
           }
           ${job.review_tag_id ? `<span class="pill pill-warning mono">${escapeHtml(job.review_tag_id)}</span>` : ""}
@@ -309,7 +334,7 @@ export function createTerminal(container, ctx) {
               class="btn btn-danger btn-xs"
               id="btn-cancel-job"
               ${cancelling ? "disabled" : ""}
-            >${cancelling ? "Cancelling..." : "Cancel Job"}</button>
+            >${cancelling ? "正在取消..." : "取消任务"}</button>
           `
               : ""
           }
@@ -318,31 +343,31 @@ export function createTerminal(container, ctx) {
 
       ${
         job.fallback_used && job.fallback_reason
-          ? `<div style="font-size:11px;color:var(--status-warning);">&#9888; Fallback: ${escapeHtml(job.fallback_reason)}</div>`
+          ? `<div style="font-size:11px;color:var(--status-warning);">&#9888; 已触发降级：${escapeHtml(job.fallback_reason)}</div>`
           : ""
       }
 
       ${
         job.error
-          ? `<div style="font-size:11px;color:var(--status-failed);">Error: ${escapeHtml(job.error)}</div>`
+          ? `<div style="font-size:11px;color:var(--status-failed);">错误详情：${escapeHtml(job.error)}</div>`
           : ""
       }
 
       <div class="terminal-meta-row" style="font-family:var(--font-mono);font-size:10.5px;color:var(--text-muted);">
-        <span>id: ${escapeHtml(job.job_id)}</span>
+        <span>任务 ID：${escapeHtml(job.job_id)}</span>
         ${
           job.thread_id
-            ? `<span>thread: ${escapeHtml(job.thread_id)} <button type="button" class="btn btn-ghost btn-xs" id="btn-copy-job-thread">Copy</button></span>`
+            ? `<span>会话：${escapeHtml(job.thread_id)} <button type="button" class="btn btn-ghost btn-xs" id="btn-copy-job-thread">复制</button></span>`
             : ""
         }
-        <span>started: ${escapeHtml(formatClockTime(job.started_at || job.created_at))}${job.finished_at ? ` · done: ${escapeHtml(formatClockTime(job.finished_at))}` : ""}</span>
+        <span>开始：${escapeHtml(formatClockTime(job.started_at || job.created_at))}${job.finished_at ? ` · 结束：${escapeHtml(formatClockTime(job.finished_at))}` : ""}</span>
       </div>
 
       ${
         commands.length
           ? `
         <details class="cmd-details">
-          <summary>Executed argv (${commands.length} command${commands.length > 1 ? "s" : ""})</summary>
+          <summary>查看执行命令 argv（共 ${commands.length} 条）</summary>
           <pre class="cmd-list">${escapeHtml(cmdText)}</pre>
         </details>
       `
@@ -366,36 +391,43 @@ export function createTerminal(container, ctx) {
       if (!job.thread_id) return;
       try {
         await navigator.clipboard.writeText(job.thread_id);
-        ctx.toast("Copied job thread_id", "success", job.thread_id);
+        ctx.toast("已复制任务会话 ID", "success", job.thread_id);
       } catch (_) {
-        ctx.toast("Copy failed", "warning");
+        ctx.toast("复制失败", "warning");
       }
     });
   }
 
   function renderFilters() {
+    const filterModes = [
+      { key: "all", label: "全部" },
+      { key: "stdout", label: "stdout" },
+      { key: "stderr", label: "stderr" },
+      { key: "system", label: "系统" },
+    ];
+
     filtersEl.innerHTML = `
-      <div class="segmented" role="group" aria-label="Stream Filter">
-        ${["all", "stdout", "stderr", "system"]
+      <div class="segmented" role="group" aria-label="日志流筛选">
+        ${filterModes
           .map(
-            (mode) => `
+            (m) => `
           <button
             type="button"
-            class="segmented-btn ${streamFilter === mode ? "active" : ""}"
-            data-stream-filter="${mode}"
-          >${mode}</button>
+            class="segmented-btn ${streamFilter === m.key ? "active" : ""}"
+            data-stream-filter="${m.key}"
+          >${m.label}</button>
         `
           )
           .join("")}
       </div>
       <div style="display:flex;align-items:center;gap:8px;">
-        <label class="toggle-wrap" title="Automatically scroll to bottom on new log lines">
+        <label class="toggle-wrap" title="有新日志到达时自动滚动至底部">
           <input type="checkbox" id="term-autoscroll" ${autoScroll ? "checked" : ""} />
           <span class="toggle-track" aria-hidden="true"></span>
-          <span>Auto-scroll</span>
+          <span>自动滚动</span>
         </label>
-        <button type="button" class="btn btn-xs" id="btn-clear-logs">Clear</button>
-        <button type="button" class="btn btn-xs" id="btn-copy-logs">Copy</button>
+        <button type="button" class="btn btn-xs" id="btn-clear-logs">清空</button>
+        <button type="button" class="btn btn-xs" id="btn-copy-logs">复制</button>
       </div>
     `;
 
@@ -423,14 +455,14 @@ export function createTerminal(container, ctx) {
         .map((l) => `[${formatClockTime(l.ts)}] [${l.stream}] ${l.text}`)
         .join("\n");
       if (!text) {
-        ctx.toast("No logs to copy", "warning");
+        ctx.toast("暂无可复制的日志", "warning");
         return;
       }
       try {
         await navigator.clipboard.writeText(text);
-        ctx.toast("Copied terminal logs", "success", `${logs.length} lines`);
+        ctx.toast("已复制终端日志", "success", `共 ${logs.length} 行`);
       } catch (_) {
-        ctx.toast("Clipboard copy failed", "warning");
+        ctx.toast("复制到剪贴板失败", "warning");
       }
     });
   }

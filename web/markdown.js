@@ -97,7 +97,7 @@ function isTableSeparator(line) {
 
 export function renderMarkdown(source) {
   if (!source || !String(source).trim()) {
-    return '<div class="empty-state"><span class="empty-state-title">Empty document</span><span>Switch to Edit mode to author content.</span></div>';
+    return '<div class="empty-state"><span class="empty-state-title">文档内容为空</span><span>可切换到“编辑”或“分栏”模式开始编写。</span></div>';
   }
 
   const lines = String(source).replace(/\r\n?/g, "\n").split("\n");
@@ -252,7 +252,7 @@ export function formatJsonPretty(source) {
     return {
       ok: true,
       error: null,
-      html: '<div class="empty-state"><span class="empty-state-title">Empty JSON artifact</span><span>Switch to Edit mode to author valid JSON.</span></div>',
+      html: '<div class="empty-state"><span class="empty-state-title">JSON 产物为空</span><span>可切换到“编辑”模式编写合法 JSON 内容。</span></div>',
     };
   }
   try {
@@ -286,7 +286,7 @@ export function formatJsonPretty(source) {
     return {
       ok: false,
       error: err instanceof Error ? err.message : String(err),
-      html: `<div class="editor-banner error">Invalid JSON: ${escapeHtml(err instanceof Error ? err.message : String(err))}</div><pre class="json-preview">${escapeHtml(source)}</pre>`,
+      html: `<div class="editor-banner error">JSON 格式校验失败：${escapeHtml(err instanceof Error ? err.message : String(err))}</div><pre class="json-preview">${escapeHtml(source)}</pre>`,
     };
   }
 }
@@ -306,20 +306,20 @@ export function formatClockTime(isoString) {
 }
 
 export function formatRelativeTime(isoString) {
-  if (!isoString) return "never";
+  if (!isoString) return "从未";
   const d = new Date(isoString);
   if (Number.isNaN(d.getTime())) return String(isoString);
   const diffSec = Math.round((Date.now() - d.getTime()) / 1000);
-  if (Math.abs(diffSec) < 5) return "just now";
+  if (Math.abs(diffSec) < 5) return "刚刚";
   if (diffSec > 0) {
-    if (diffSec < 60) return `${diffSec}s ago`;
-    if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
-    if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
-    return `${Math.floor(diffSec / 86400)}d ago`;
+    if (diffSec < 60) return `${diffSec} 秒前`;
+    if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
+    if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
+    return `${Math.floor(diffSec / 86400)} 天前`;
   }
   const ahead = Math.abs(diffSec);
-  if (ahead < 60) return `in ${ahead}s`;
-  if (ahead < 3600) return `in ${Math.floor(ahead / 60)}m`;
-  if (ahead < 86400) return `in ${Math.floor(ahead / 3600)}h ${Math.floor((ahead % 3600) / 60)}m`;
-  return `in ${Math.floor(ahead / 86400)}d`;
+  if (ahead < 60) return `${ahead} 秒后`;
+  if (ahead < 3600) return `${Math.floor(ahead / 60)} 分钟后`;
+  if (ahead < 86400) return `${Math.floor(ahead / 3600)} 小时 ${Math.floor((ahead % 3600) / 60)} 分钟后`;
+  return `${Math.floor(ahead / 86400)} 天后`;
 }

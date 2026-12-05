@@ -8,6 +8,24 @@ import { createWorkbench } from "./components/workbench.js";
 
 const THEME_STORAGE_KEY = "dev-cowork-theme";
 
+const CONFIG_FIELD_LABELS = {
+  active_leader: "统筹主机",
+  claude_transport: "Claude 通道策略",
+  frontend_fallback_neon: "Neon 前端兜底开关",
+  stage_status: "阶段状态",
+};
+
+const ROLE_TOAST_LABELS = {
+  leader: "Leader 统筹",
+  designer: "Designer 架构规划",
+  operator_frontend: "Operator 前端编码",
+  operator_backend: "Operator 后端编码",
+  writer: "Writer 文档写作",
+  reviewer_dual: "Reviewer 独立双审",
+  reviewer_claude: "Reviewer 单审 (Claude)",
+  reviewer_gpt: "Reviewer 单审 (GPT)",
+};
+
 function loadInitialTheme() {
   try {
     const saved = localStorage.getItem(THEME_STORAGE_KEY);
@@ -23,7 +41,7 @@ function applyTheme(theme) {
   } catch (_) {}
 }
 
-// ─── Central Store ───────────────────────────────────────────────────────────
+// ─── 中央状态 Store ──────────────────────────────────────────────────────────
 
 const store = {
   theme: loadInitialTheme(),
@@ -45,7 +63,7 @@ const store = {
   patchingConfig: false,
 };
 
-// ─── DOM Mount Points ────────────────────────────────────────────────────────
+// ─── DOM 挂载点 ──────────────────────────────────────────────────────────────
 
 const topbarEl = document.getElementById("topbar");
 const onboardingEl = document.getElementById("onboarding-banner");
@@ -59,7 +77,7 @@ const toastRootEl = document.getElementById("toast-root");
 const tabBadgeArtifacts = document.getElementById("tab-badge-artifacts");
 const tabBadgeTriage = document.getElementById("tab-badge-triage");
 
-// ─── Toast & Modal Utilities ─────────────────────────────────────────────────
+// ─── Toast 与 Modal 工具 ─────────────────────────────────────────────────────
 
 function toast(title, type = "info", detail = "") {
   const el = document.createElement("div");
@@ -69,7 +87,7 @@ function toast(title, type = "info", detail = "") {
       <div class="toast-title">${escapeHtml(title)}</div>
       ${detail ? `<div class="toast-detail">${escapeHtml(detail)}</div>` : ""}
     </div>
-    <button type="button" class="btn btn-ghost btn-xs" aria-label="Dismiss">&#10005;</button>
+    <button type="button" class="btn btn-ghost btn-xs" aria-label="关闭通知">&#10005;</button>
   `;
   const remove = () => {
     if (el.parentNode) el.parentNode.removeChild(el);
@@ -105,7 +123,7 @@ modalRootEl.addEventListener("click", (e) => {
   if (e.target === modalRootEl) closeModal();
 });
 
-// ─── View Renderers ──────────────────────────────────────────────────────────
+// ─── 视图渲染协调 ────────────────────────────────────────────────────────────
 
 let topbarComp;
 let pipelineComp;
@@ -122,15 +140,15 @@ function renderOnboarding() {
   onboardingEl.classList.remove("hidden");
   onboardingEl.innerHTML = `
     <div class="onboarding-copy">
-      <h2>No Active Project Selected</h2>
+      <h2>尚未选择活动项目</h2>
       <p>
-        Select an existing local repository or run <code>attach_cowork.ps1</code> to mount
-        <code>.cowork/</code> workflows, live SSE agent runners, and review triage.
+        请选择本地已有代码仓库，或运行 <code>attach_cowork.ps1</code> 一键挂载
+        <code>.cowork/</code> 协同产物、实时 SSE 执行终端与审查分流板。
       </p>
     </div>
     <div class="onboarding-actions">
-      <button type="button" class="btn btn-primary" id="btn-onboard-attach">+ Attach &amp; Mount Project</button>
-      <button type="button" class="btn" id="btn-onboard-select">Select Existing Directory</button>
+      <button type="button" class="btn btn-primary" id="btn-onboard-attach">+ 一键挂载并接入项目</button>
+      <button type="button" class="btn" id="btn-onboard-select">选择已有目录</button>
     </div>
   `;
   onboardingEl.querySelector("#btn-onboard-attach")?.addEventListener("click", () => {
@@ -171,16 +189,16 @@ function renderStatusbar() {
           return `
             <span
               class="pill ${found ? "pill-passed" : "pill-muted"} mono"
-              title="${escapeHtml(found ? `${name}: ${bins[name]}` : `${name}: not found on PATH`)}"
-            >${escapeHtml(name)}: ${found ? "ok" : "n/a"}</span>
+              title="${escapeHtml(found ? `${name}：${bins[name]}` : `${name}：未在 PATH 中检测到`)}"
+            >${escapeHtml(name)}：${found ? "就绪" : "未检测到"}</span>
           `;
         })
         .join("")}
     </div>
     <div class="statusbar-group">
-      <span><span class="kbd">Ctrl+S</span> Save artifact</span>
-      <span><span class="kbd">Esc</span> Close modal</span>
-      <a href="/api/openapi.json" target="_blank" rel="noopener noreferrer" class="mono">OpenAPI 3.1</a>
+      <span><span class="kbd">Ctrl+S</span> 保存产物</span>
+      <span><span class="kbd">Esc</span> 关闭弹窗</span>
+      <a href="/api/openapi.json" target="_blank" rel="noopener noreferrer" class="mono">OpenAPI 3.1 契约</a>
     </div>
   `;
 }
@@ -206,13 +224,13 @@ function renderAll({ includeWorkbench = true } = {}) {
   pipelineComp.render();
   triageComp.render();
   terminalComp.render();
-  // Avoid clobbering active typing in workbench when an unrelated SSE event arrives.
+  // 避免在工作台编辑期间因无关 SSE 推送打断输入焦点
   if (includeWorkbench && (!workbenchComp.isDirty() || store.activeTab !== "workbench")) {
     workbenchComp.render();
   }
 }
 
-// ─── Data Loading & Actions ──────────────────────────────────────────────────
+// ─── 数据加载与业务动作 ──────────────────────────────────────────────────────
 
 function upsertJobInStore(job) {
   if (!job || !job.job_id) return;
@@ -301,10 +319,10 @@ const actions = {
       const projList = await api.listProjects();
       store.projects = projList.projects || [];
       store.selectedJobId = null;
-      toast("Active project switched", "success", res.project ? res.project.name : res.active_project);
+      toast("已切换活动项目", "success", res.project ? res.project.name : res.active_project);
       await loadProjectScopedData({ notifyWorkbench: true });
     } catch (err) {
-      toast("Failed to select project", "error", err.detail || err.message);
+      toast("切换项目失败", "error", err.detail || err.message);
       throw err;
     }
   },
@@ -312,7 +330,7 @@ const actions = {
   async attachProject(params) {
     const result = await api.attachProject(params);
     if (result.data && result.data.ok) {
-      toast("Project attached", "success", result.data.project_path);
+      toast("项目挂载成功", "success", result.data.project_path);
       const projList = await api.listProjects();
       store.projects = projList.projects || [];
       store.activeProject = projList.active_project;
@@ -322,9 +340,9 @@ const actions = {
       await loadProjectScopedData({ notifyWorkbench: true });
     } else {
       toast(
-        "Attach script failed",
+        "挂载脚本执行失败",
         "error",
-        `Exit code ${result.data ? result.data.returncode : "unknown"}`
+        `退出码：${result.data ? result.data.returncode : "未知"}`
       );
     }
     return result;
@@ -338,9 +356,12 @@ const actions = {
       const updated = await api.patchStateConfig(patch);
       store.coworkState = updated;
       store.routing = updated.routing || store.routing;
-      toast("Configuration updated", "success", Object.keys(patch).join(", "));
+      const changedText = Object.keys(patch)
+        .map((k) => CONFIG_FIELD_LABELS[k] || k)
+        .join("、");
+      toast("配置已保存", "success", changedText);
     } catch (err) {
-      toast("Config update failed", "error", err.detail || err.message);
+      toast("配置更新失败", "error", err.detail || err.message);
     } finally {
       store.patchingConfig = false;
       topbarComp.render();
@@ -357,13 +378,13 @@ const actions = {
       store.routing = q.routing || store.routing;
       if (refresh) {
         toast(
-          q.available ? "Quota refreshed" : "Quota unavailable",
+          q.available ? "额度已实时刷新" : "暂无法获取额度",
           q.available ? "success" : "warning",
-          q.error || (q.checked_at ? `Updated ${q.checked_at}` : "")
+          q.error || (q.checked_at ? `更新时间：${q.checked_at}` : "")
         );
       }
     } catch (err) {
-      toast("Quota check failed", "error", err.detail || err.message);
+      toast("额度刷新失败", "error", err.detail || err.message);
     } finally {
       store.refreshingQuota = false;
       topbarComp.render();
@@ -402,7 +423,7 @@ const actions = {
       store.gitStatus = await api.getGitStatus();
     } catch (err) {
       if (err.status !== 409) {
-        toast("Git status failed", "error", err.detail || err.message);
+        toast("获取 Git 状态失败", "error", err.detail || err.message);
       }
     } finally {
       store.refreshingGit = false;
@@ -436,9 +457,9 @@ const actions = {
     upsertJobInStore(summary);
     store.selectedJobId = summary.job_id;
     toast(
-      `Dispatched ${summary.role}`,
+      `已派发任务 · ${ROLE_TOAST_LABELS[summary.role] || summary.role}`,
       "success",
-      `${summary.transport} · ${summary.model} (${summary.job_id})`
+      `${summary.transport} · ${summary.model}（${summary.job_id}）`
     );
     pipelineComp.render();
     terminalComp.render();
@@ -449,11 +470,11 @@ const actions = {
     try {
       const summary = await api.cancelJob(jobId);
       upsertJobInStore(summary);
-      toast("Job cancellation requested", "warning", jobId);
+      toast("已发送取消任务指令", "warning", jobId);
       terminalComp.render();
       pipelineComp.render();
     } catch (err) {
-      toast("Cancel job failed", "error", err.detail || err.message);
+      toast("取消任务失败", "error", err.detail || err.message);
     }
   },
 
@@ -481,7 +502,7 @@ const ctx = {
   toast,
 };
 
-// ─── Initialize Components ───────────────────────────────────────────────────
+// ─── 初始化子组件 ────────────────────────────────────────────────────────────
 
 topbarComp = createTopbar(topbarEl, ctx);
 pipelineComp = createPipeline(pipelineEl, ctx);
@@ -489,14 +510,14 @@ workbenchComp = createWorkbench(workbenchEl, ctx);
 triageComp = createTriage(triageEl, ctx);
 terminalComp = createTerminal(terminalEl, ctx);
 
-// Tab switching
+// 主工作区标签切换
 document.querySelectorAll(".tab-btn").forEach((btn) => {
   btn.addEventListener("click", () => {
     setActiveTab(btn.dataset.tab || "workbench");
   });
 });
 
-// Keyboard shortcuts
+// 全局快捷键
 window.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && modalOpen) {
     e.preventDefault();
@@ -511,7 +532,7 @@ window.addEventListener("keydown", (e) => {
   }
 });
 
-// ─── Global SSE Client (/api/events) ─────────────────────────────────────────
+// ─── 全局 SSE 同步通道 (/api/events) ─────────────────────────────────────────
 
 const globalSse = createGlobalEventClient({
   onConnectionChange(status) {
@@ -598,7 +619,7 @@ const globalSse = createGlobalEventClient({
   },
 });
 
-// ─── Bootstrap ───────────────────────────────────────────────────────────────
+// ─── 启动初始化 ──────────────────────────────────────────────────────────────
 
 async function bootstrap() {
   applyTheme(store.theme);

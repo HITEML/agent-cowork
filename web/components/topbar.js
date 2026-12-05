@@ -14,12 +14,16 @@ function formatPct(pct) {
 }
 
 function buildQuotaTooltip(name, pool) {
-  if (!pool) return `${name}: No quota snapshot yet`;
+  if (!pool) return `${name} 额度池：暂无缓存快照，点击“刷新额度”以查询`;
   const h5 = formatPct(pool["5h_pct"]);
   const wk = formatPct(pool["weekly_pct"]);
-  const h5Reset = pool["5h_reset"] ? `${pool["5h_reset"]} (${formatRelativeTime(pool["5h_reset"])})` : "unknown";
-  const wkReset = pool["weekly_reset"] ? `${pool["weekly_reset"]} (${formatRelativeTime(pool["weekly_reset"])})` : "unknown";
-  return `${name} Pool\n5h Remaining: ${h5} · Reset: ${h5Reset}\nWeekly Remaining: ${wk} · Reset: ${wkReset}`;
+  const h5Reset = pool["5h_reset"]
+    ? `${pool["5h_reset"]}（${formatRelativeTime(pool["5h_reset"])}）`
+    : "未知";
+  const wkReset = pool["weekly_reset"]
+    ? `${pool["weekly_reset"]}（${formatRelativeTime(pool["weekly_reset"])}）`
+    : "未知";
+  return `${name} 额度池\n5h 剩余：${h5} · 重置时间：${h5Reset}\n本周剩余：${wk} · 重置时间：${wkReset}`;
 }
 
 export function openProjectModal(ctx, initialMode = "attach") {
@@ -43,16 +47,16 @@ export function openProjectModal(ctx, initialMode = "attach") {
     const html = `
       <div class="modal-dialog" role="document">
         <div class="modal-header">
-          <h3 class="modal-title">${activeMode === "attach" ? "Attach &amp; Mount Project" : "Select Local Project"}</h3>
-          <button type="button" class="btn btn-ghost btn-xs" data-action="close-modal" aria-label="Close modal">&#10005;</button>
+          <h3 class="modal-title">${activeMode === "attach" ? "一键挂载并接入项目" : "选择本地已有项目"}</h3>
+          <button type="button" class="btn btn-ghost btn-xs" data-action="close-modal" aria-label="关闭弹窗">&#10005;</button>
         </div>
         <div class="modal-body">
           <div class="segmented" style="align-self: flex-start;">
             <button type="button" class="segmented-btn ${activeMode === "attach" ? "active" : ""}" data-mode="attach">
-              Attach &amp; Mount (attach_cowork.ps1)
+              一键挂载接入（attach_cowork.ps1）
             </button>
             <button type="button" class="segmented-btn ${activeMode === "select" ? "active" : ""}" data-mode="select">
-              Select Existing Directory
+              直接选择已有目录
             </button>
           </div>
 
@@ -67,14 +71,14 @@ export function openProjectModal(ctx, initialMode = "attach") {
               ? `
             <form id="attach-project-form" class="form-stack" style="display:flex;flex-direction:column;gap:11px;">
               <div class="form-field">
-                <label for="attach-path-input">Target Project Directory (Absolute Path)</label>
+                <label for="attach-path-input">目标项目目录（本地绝对路径）</label>
                 <input
                   id="attach-path-input"
                   class="input mono"
                   name="project_path"
                   type="text"
                   required
-                  placeholder="D:\\path\\to\\your-project"
+                  placeholder="例如：D:\\projects\\my-app"
                   value="${escapeHtml(formValues.project_path)}"
                   ${submitting ? "disabled" : ""}
                 />
@@ -82,20 +86,20 @@ export function openProjectModal(ctx, initialMode = "attach") {
 
               <div class="form-row-2">
                 <div class="form-field">
-                  <label for="attach-leader-select">Default Leader</label>
+                  <label for="attach-leader-select">默认统筹主机（default_leader）</label>
                   <select id="attach-leader-select" class="select" name="default_leader" ${submitting ? "disabled" : ""}>
-                    <option value="auto" ${formValues.default_leader === "auto" ? "selected" : ""}>auto (detect)</option>
-                    <option value="codex" ${formValues.default_leader === "codex" ? "selected" : ""}>codex</option>
-                    <option value="antigravity" ${formValues.default_leader === "antigravity" ? "selected" : ""}>antigravity</option>
-                    <option value="claude" ${formValues.default_leader === "claude" ? "selected" : ""}>claude</option>
+                    <option value="auto" ${formValues.default_leader === "auto" ? "selected" : ""}>auto（自动检测）</option>
+                    <option value="codex" ${formValues.default_leader === "codex" ? "selected" : ""}>Codex</option>
+                    <option value="antigravity" ${formValues.default_leader === "antigravity" ? "selected" : ""}>Antigravity</option>
+                    <option value="claude" ${formValues.default_leader === "claude" ? "selected" : ""}>Claude</option>
                   </select>
                 </div>
                 <div class="form-field" style="justify-content:flex-end;">
                   <label class="checkbox-row" style="margin:0;">
                     <input type="checkbox" name="select" ${formValues.select ? "checked" : ""} ${submitting ? "disabled" : ""} />
                     <span>
-                      <strong>Select immediately</strong>
-                      <span class="checkbox-hint">Switch active project after mount</span>
+                      <strong>挂载后立即切换</strong>
+                      <span class="checkbox-hint">完成后设为当前活动项目</span>
                     </span>
                   </label>
                 </div>
@@ -104,20 +108,20 @@ export function openProjectModal(ctx, initialMode = "attach") {
               <label class="checkbox-row">
                 <input type="checkbox" name="force_config" ${formValues.force_config ? "checked" : ""} ${submitting ? "disabled" : ""} />
                 <span>
-                  <strong>Force overwrite config (<code>force_config</code>)</strong>
-                  <span class="checkbox-hint">Regenerate project cowork config files even if already present.</span>
+                  <strong>强制覆盖项目配置（<code>force_config</code>）</strong>
+                  <span class="checkbox-hint">即使目标目录已存在 cowork 配置文件也重新生成覆盖。</span>
                 </span>
               </label>
 
               <label
                 class="checkbox-row warn"
-                title="Warning: trust_in_codex backs up and edits your global ~/.codex/config.toml to mark this project path as trusted."
+                title="风险提示：勾选 trust_in_codex 会先创建备份，再修改全局 ~/.codex/config.toml 将此目录加入信任列表。"
               >
                 <input type="checkbox" name="trust_in_codex" ${formValues.trust_in_codex ? "checked" : ""} ${submitting ? "disabled" : ""} />
                 <span>
-                  <strong>Trust project in Codex (<code>trust_in_codex</code>)</strong>
+                  <strong>在 Codex 全局配置中信任此目录（<code>trust_in_codex</code>）</strong>
                   <span class="checkbox-hint">
-                    Caution: creates a backup and edits global <code>~/.codex/config.toml</code>. Leave unchecked unless needed.
+                    风险提示：此操作会先备份再修改全局 <code>~/.codex/config.toml</code>，默认关闭，仅在确有需要时勾选。
                   </span>
                 </span>
               </label>
@@ -128,9 +132,9 @@ export function openProjectModal(ctx, initialMode = "attach") {
                 ? `
               <div class="form-field">
                 <label>
-                  Attach Script Output
+                  挂载脚本执行输出
                   <span class="pill ${lastAttachResult.ok ? "pill-passed" : "pill-failed"}" style="margin-left:6px;">
-                    exit ${escapeHtml(lastAttachResult.returncode)}
+                    退出码 ${escapeHtml(lastAttachResult.returncode)}
                   </span>
                 </label>
                 <div class="modal-output">${escapeHtml(
@@ -139,7 +143,7 @@ export function openProjectModal(ctx, initialMode = "attach") {
                     lastAttachResult.stderr ? `[stderr]\n${lastAttachResult.stderr}` : "",
                   ]
                     .filter(Boolean)
-                    .join("\n\n") || "(no output)"
+                    .join("\n\n") || "（无脚本输出）"
                 )}</div>
               </div>
             `
@@ -149,14 +153,14 @@ export function openProjectModal(ctx, initialMode = "attach") {
               : `
             <form id="select-project-form" style="display:flex;flex-direction:column;gap:11px;">
               <div class="form-field">
-                <label for="select-path-input">Existing Local Directory Path</label>
+                <label for="select-path-input">本地已有目录路径（绝对路径）</label>
                 <input
                   id="select-path-input"
                   class="input mono"
                   name="project_path"
                   type="text"
                   required
-                  placeholder="D:\\path\\to\\existing-repo"
+                  placeholder="例如：D:\\projects\\existing-repo"
                   value="${escapeHtml(formValues.select_path)}"
                   ${submitting ? "disabled" : ""}
                 />
@@ -165,7 +169,7 @@ export function openProjectModal(ctx, initialMode = "attach") {
                 recentProjects.length
                   ? `
                 <div class="form-field">
-                  <label>Recent Projects</label>
+                  <label>最近打开的项目</label>
                   <div style="display:flex;flex-direction:column;gap:5px;max-height:160px;overflow:auto;">
                     ${recentProjects
                       .map(
@@ -180,8 +184,8 @@ export function openProjectModal(ctx, initialMode = "attach") {
                           <span class="job-row-preview mono">${escapeHtml(p.path)}</span>
                         </span>
                         <span class="job-row-right">
-                          ${p.attached ? '<span class="pill pill-passed">attached</span>' : '<span class="pill pill-muted">raw</span>'}
-                          ${p.has_git ? '<span class="pill pill-info">git</span>' : ""}
+                          ${p.attached ? '<span class="pill pill-passed">已挂载</span>' : '<span class="pill pill-muted">未挂载</span>'}
+                          ${p.has_git ? '<span class="pill pill-info">Git</span>' : ""}
                         </span>
                       </button>
                     `
@@ -197,7 +201,7 @@ export function openProjectModal(ctx, initialMode = "attach") {
           }
         </div>
         <div class="modal-footer">
-          <button type="button" class="btn" data-action="close-modal">Close</button>
+          <button type="button" class="btn" data-action="close-modal">关闭</button>
           <button
             type="submit"
             form="${activeMode === "attach" ? "attach-project-form" : "select-project-form"}"
@@ -206,10 +210,10 @@ export function openProjectModal(ctx, initialMode = "attach") {
           >
             ${
               submitting
-                ? '<span class="spin">&#9696;</span> Running...'
+                ? '<span class="spin">&#9696;</span> 执行中...'
                 : activeMode === "attach"
-                  ? "Attach Project"
-                  : "Select Project"
+                  ? "执行一键挂载"
+                  : "切换为此项目"
             }
           </button>
         </div>
@@ -246,7 +250,7 @@ export function openProjectModal(ctx, initialMode = "attach") {
           formValues.select = fd.get("select") === "on";
 
           if (!formValues.project_path) {
-            lastError = "Please enter an absolute project directory path.";
+            lastError = "请输入目标项目的绝对路径。";
             renderModal();
             return;
           }
@@ -266,10 +270,10 @@ export function openProjectModal(ctx, initialMode = "attach") {
             });
             lastAttachResult = result.data;
             if (!result.data.ok) {
-              lastError = `Attach script exited with code ${result.data.returncode}. Review output below.`;
+              lastError = `挂载脚本执行失败（退出码 ${result.data.returncode}），请查看下方输出详情。`;
             }
           } catch (err) {
-            lastError = err.detail || err.message || "Attach request failed";
+            lastError = err.detail || err.message || "挂载请求失败";
           } finally {
             submitting = false;
             renderModal();
@@ -284,7 +288,7 @@ export function openProjectModal(ctx, initialMode = "attach") {
           const fd = new FormData(selectForm);
           formValues.select_path = String(fd.get("project_path") || "").trim();
           if (!formValues.select_path) {
-            lastError = "Please enter a valid directory path.";
+            lastError = "请输入有效的本地目录路径。";
             renderModal();
             return;
           }
@@ -295,7 +299,7 @@ export function openProjectModal(ctx, initialMode = "attach") {
             await ctx.actions.selectProject(formValues.select_path);
             ctx.closeModal();
           } catch (err) {
-            lastError = err.detail || err.message || "Failed to select project";
+            lastError = err.detail || err.message || "切换项目失败";
             submitting = false;
             renderModal();
           }
@@ -335,34 +339,35 @@ export function createTopbar(container, ctx) {
           : "pill-idle";
     const connLabel =
       connStatus === "connected"
-        ? "Connected"
+        ? "SSE 已连接"
         : connStatus === "reconnecting"
-          ? "Reconnecting"
+          ? "SSE 重连中"
           : connStatus === "connecting"
-            ? "Connecting"
-            : "Offline";
+            ? "SSE 连接中"
+            : "已断开";
 
     const routeTooltip = [
       feRoute
-        ? `Operator-Frontend: ${feRoute.transport} / ${feRoute.model} (${feRoute.reason || "ok"})`
-        : "Operator-Frontend: pending",
+        ? `Operator 前端编码：${feRoute.transport} / ${feRoute.model}（${feRoute.reason || "正常"}）`
+        : "Operator 前端编码：等待路由计算",
       desRoute
-        ? `Designer: ${desRoute.transport} / ${desRoute.model} (${desRoute.reason || "ok"})`
-        : "Designer: pending",
+        ? `Designer 架构规划：${desRoute.transport} / ${desRoute.model}（${desRoute.reason || "正常"}）`
+        : "Designer 架构规划：等待路由计算",
     ].join("\n");
 
-    const quotaRefreshTitle = quota && quota.checked_at
-      ? `Refresh Antigravity quota (agy usage)\nLast checked: ${quota.checked_at} (${quota.cached ? "cached" : "live"})`
-      : "Click to run zero-token `agy usage` quota refresh";
+    const quotaRefreshTitle =
+      quota && quota.checked_at
+        ? `点击执行零消耗 agy usage 实时刷新额度\n上次查询：${quota.checked_at}（${quota.cached ? "缓存" : "实时"}）`
+        : "点击执行零消耗 agy usage 刷新 Antigravity 额度";
 
     const projectOptions = [];
     if (!activeProject) {
-      projectOptions.push('<option value="" selected>— No active project —</option>');
+      projectOptions.push('<option value="" selected>— 尚未选择项目 —</option>');
     }
     const seen = new Set();
     for (const p of projects) {
       seen.add(p.path);
-      const flags = [p.attached ? "cowork" : "raw", p.has_git ? "git" : ""].filter(Boolean).join(",");
+      const flags = [p.attached ? "已挂载" : "未挂载", p.has_git ? "Git" : ""].filter(Boolean).join(" · ");
       projectOptions.push(
         `<option value="${escapeHtml(p.path)}" ${p.path === activeProject ? "selected" : ""}>${escapeHtml(p.name)} [${escapeHtml(flags)}]</option>`
       );
@@ -376,11 +381,11 @@ export function createTopbar(container, ctx) {
 
     container.innerHTML = `
       <div class="topbar-group">
-        <div class="brand" title="dev-cowork Local Web Control Plane">
+        <div class="brand" title="dev-cowork 本地多 Agent 协同控制面">
           <span class="brand-mark" aria-hidden="true">dc</span>
           <span>dev-cowork</span>
         </div>
-        <span class="pill ${connPillClass}" title="Global SSE stream (/api/events)">
+        <span class="pill ${connPillClass}" title="全局 SSE 事件推送通道（/api/events）">
           <span class="dot ${connStatus === "connected" ? "dot-pulse" : ""}"></span>
           ${escapeHtml(connLabel)}
         </span>
@@ -389,24 +394,24 @@ export function createTopbar(container, ctx) {
       <span class="topbar-divider" aria-hidden="true"></span>
 
       <div class="topbar-group">
-        <label class="control-label" for="topbar-project-select">Project</label>
+        <label class="control-label" for="topbar-project-select">项目</label>
         <select
           id="topbar-project-select"
           class="select project-select"
-          title="${escapeHtml(activeProject || "Select an active cowork project")}"
+          title="${escapeHtml(activeProject || "选择当前活动的协同项目")}"
         >
           ${projectOptions.join("")}
         </select>
-        <button type="button" class="btn btn-sm" id="btn-open-attach" title="Attach or select a local project directory">
-          + Attach / Open
+        <button type="button" class="btn btn-sm" id="btn-open-attach" title="选择本地目录或一键挂载 .cowork/">
+          + 挂载 / 打开
         </button>
       </div>
 
       <span class="topbar-divider" aria-hidden="true"></span>
 
-      <div class="topbar-group" title="Active Leader host persisted in .cowork/STATE.json">
-        <span class="control-label">Leader</span>
-        <div class="segmented" role="group" aria-label="Active Leader">
+      <div class="topbar-group" title="当前统筹主机（持久化至 .cowork/STATE.json）">
+        <span class="control-label">统筹</span>
+        <div class="segmented" role="group" aria-label="统筹主机切换">
           ${["codex", "antigravity", "claude"]
             .map(
               (host) => `
@@ -423,22 +428,22 @@ export function createTopbar(container, ctx) {
       </div>
 
       <div class="topbar-group">
-        <label class="control-label" for="topbar-transport-select">Claude</label>
+        <label class="control-label" for="topbar-transport-select">Claude 通道</label>
         <select
           id="topbar-transport-select"
           class="select mono"
           style="padding:4px 8px;font-size:11.5px;"
-          title="Claude transport policy (auto | agy | claude-review)"
+          title="Claude 调度通道策略（auto 自动 / agy / claude-review）"
           ${!hasProject || s.patchingConfig ? "disabled" : ""}
         >
-          <option value="auto" ${claudeTransport === "auto" ? "selected" : ""}>auto</option>
+          <option value="auto" ${claudeTransport === "auto" ? "selected" : ""}>auto（自动）</option>
           <option value="agy" ${claudeTransport === "agy" ? "selected" : ""}>agy</option>
           <option value="claude-review" ${claudeTransport === "claude-review" ? "selected" : ""}>claude-review</option>
         </select>
 
         <label
           class="toggle-wrap"
-          title="When Claude 5h/weekly quota is 0%, fall back operator_frontend to gemini-4-neon-high instead of claude-review"
+          title="当 Claude 5h 或本周额度耗尽至 0% 时，将 Operator 前端编码自动降级至 gemini-4-neon-high，而不是切到 claude-review"
         >
           <input
             type="checkbox"
@@ -447,7 +452,7 @@ export function createTopbar(container, ctx) {
             ${!hasProject || s.patchingConfig ? "disabled" : ""}
           />
           <span class="toggle-track" aria-hidden="true"></span>
-          <span>Neon fallback</span>
+          <span>Neon 兜底</span>
         </label>
       </div>
 
@@ -456,7 +461,7 @@ export function createTopbar(container, ctx) {
           <div class="quota-pool" title="${escapeHtml(buildQuotaTooltip("Gemini", gemini))}">
             <div class="quota-pool-head">
               <span class="quota-pool-name">Gemini</span>
-              <span class="quota-pool-val">${formatPct(gemini && gemini["5h_pct"])} / ${formatPct(gemini && gemini["weekly_pct"])}</span>
+              <span class="quota-pool-val" title="5h 剩余 / 本周剩余">${formatPct(gemini && gemini["5h_pct"])} / ${formatPct(gemini && gemini["weekly_pct"])}</span>
             </div>
             <div class="quota-bars">
               <div class="quota-bar-track">
@@ -471,7 +476,7 @@ export function createTopbar(container, ctx) {
           <div class="quota-pool" title="${escapeHtml(buildQuotaTooltip("Claude/GPT", claudeGpt))}">
             <div class="quota-pool-head">
               <span class="quota-pool-name">Claude/GPT</span>
-              <span class="quota-pool-val">${formatPct(claudeGpt && claudeGpt["5h_pct"])} / ${formatPct(claudeGpt && claudeGpt["weekly_pct"])}</span>
+              <span class="quota-pool-val" title="5h 剩余 / 本周剩余">${formatPct(claudeGpt && claudeGpt["5h_pct"])} / ${formatPct(claudeGpt && claudeGpt["weekly_pct"])}</span>
             </div>
             <div class="quota-bars">
               <div class="quota-bar-track">
@@ -491,7 +496,7 @@ export function createTopbar(container, ctx) {
             ${s.refreshingQuota ? "disabled" : ""}
           >
             <span class="${s.refreshingQuota ? "spin" : ""}" aria-hidden="true">&#8635;</span>
-            <span>Quota</span>
+            <span>刷新额度</span>
           </button>
         </div>
 
@@ -502,7 +507,7 @@ export function createTopbar(container, ctx) {
             class="pill ${anyFallback ? "pill-fallback" : "pill-info"}"
             title="${escapeHtml(routeTooltip)}"
           >
-            ${anyFallback ? "&#9888; Fallback:" : "Route:"}
+            ${anyFallback ? "&#9888; 已降级：" : "路由："}
             <span class="mono">${escapeHtml(feRoute.model)}</span>
           </span>
         `
@@ -511,17 +516,17 @@ export function createTopbar(container, ctx) {
 
         <button
           type="button"
-          class="btn btn-icon"
+          class="btn btn-sm"
           id="btn-toggle-theme"
-          title="Switch to ${s.theme === "dark" ? "Light" : "Dark"} mode"
-          aria-label="Toggle color theme"
+          title="${s.theme === "dark" ? "切换为亮色模式" : "切换为暗色模式"}"
+          aria-label="切换暗色或亮色主题"
         >
-          ${s.theme === "dark" ? "&#9728;" : "&#9790;"}
+          ${s.theme === "dark" ? "&#9728; 亮色" : "&#9790; 暗色"}
         </button>
       </div>
     `;
 
-    // Wire events
+    // 绑定交互事件
     const projectSelect = container.querySelector("#topbar-project-select");
     if (projectSelect) {
       projectSelect.addEventListener("change", () => {

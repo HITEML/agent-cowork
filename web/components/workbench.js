@@ -59,7 +59,7 @@ export function createWorkbench(container, ctx) {
     } catch (err) {
       if (reqId !== loadSeq) return;
       if (err.status !== 409) {
-        saveError = err.detail || err.message || "Failed to load artifact";
+        saveError = err.detail || err.message || "加载产物失败";
       }
     } finally {
       if (reqId === loadSeq) {
@@ -73,15 +73,6 @@ export function createWorkbench(container, ctx) {
     const s = ctx.getState();
     if (!s.activeProject || !selectedName || saving) return;
 
-    // Client-side JSON sanity check preview while still letting server validate authoritatively
-    if (selectedName.endsWith(".json") && draftContent.trim()) {
-      try {
-        JSON.parse(draftContent);
-      } catch (e) {
-        // Still allow clicking save to verify server 400 or show immediate clear error
-      }
-    }
-
     saving = true;
     saveError = "";
     render();
@@ -93,7 +84,7 @@ export function createWorkbench(container, ctx) {
       dirty = false;
       externalUpdateAvailable = false;
       saveError = "";
-      ctx.toast(`Saved ${selectedName}`, "success", formatBytes(saved.size_bytes));
+      ctx.toast(`已保存 ${selectedName}`, "success", formatBytes(saved.size_bytes));
       await ctx.actions.refreshArtifacts();
       if (selectedName === "05_REVIEW_REPORT.md") {
         await ctx.actions.refreshReviewTags();
@@ -102,8 +93,8 @@ export function createWorkbench(container, ctx) {
         await ctx.actions.refreshState();
       }
     } catch (err) {
-      saveError = `${err.code || "save_error"}: ${err.detail || err.message}`;
-      ctx.toast(`Save failed (${selectedName})`, "error", err.detail || err.message);
+      saveError = `${err.code || "save_error"}：${err.detail || err.message}`;
+      ctx.toast(`保存失败（${selectedName}）`, "error", err.detail || err.message);
     } finally {
       saving = false;
       render();
@@ -112,13 +103,13 @@ export function createWorkbench(container, ctx) {
 
   function renderPreviewHtml() {
     if (!loadedArtifact) {
-      return '<div class="empty-state"><span class="empty-state-title">Select an artifact</span><span>Choose any whitelisted .cowork/ file from the sidebar.</span></div>';
+      return '<div class="empty-state"><span class="empty-state-title">请选择产物文件</span><span>从左侧选择任意 <code>.cowork/</code> 白名单产物进行预览或编辑。</span></div>';
     }
     if (!loadedArtifact.exists && !draftContent.trim()) {
       return `
         <div class="empty-state">
-          <span class="empty-state-title">${escapeHtml(loadedArtifact.name)} does not exist yet</span>
-          <span>Switch to <strong>Edit</strong> or <strong>Split</strong> mode to create and save it.</span>
+          <span class="empty-state-title">${escapeHtml(loadedArtifact.name)} 尚未创建</span>
+          <span>请切换到<strong>编辑</strong>或<strong>分栏</strong>模式编写并保存内容。</span>
         </div>
       `;
     }
@@ -138,25 +129,25 @@ export function createWorkbench(container, ctx) {
     const diffStat = (git && git.diff_stat) || "";
 
     return `
-      <section class="git-panel" aria-label="Git Status and Diff Summary">
+      <section class="git-panel" aria-label="Git 状态与变更统计">
         <div class="git-head">
           <div class="git-head-left">
-            <span class="control-label">Git Inspector</span>
+            <span class="control-label">Git 状态</span>
             ${
               git
                 ? isRepo
                   ? `
-                <span class="chip mono">&#9095; ${escapeHtml(git.branch || "detached")}</span>
+                <span class="chip mono">&#9095; ${escapeHtml(git.branch || "游离 HEAD")}</span>
                 <span class="pill ${git.dirty ? "pill-warning" : "pill-passed"}">
-                  ${git.dirty ? `Dirty (${entries.length} changed)` : "Clean tree"}
+                  ${git.dirty ? `有未提交变更（${entries.length} 项）` : "工作区干净"}
                 </span>
               `
-                  : `<span class="pill pill-muted">${escapeHtml(git.error || "Not a Git repository")}</span>`
-                : '<span class="pill pill-idle">Loading...</span>'
+                  : `<span class="pill pill-muted">${escapeHtml(git.error || "非 Git 仓库")}</span>`
+                : '<span class="pill pill-idle">加载中...</span>'
             }
           </div>
           <button type="button" class="btn btn-xs" id="btn-refresh-git" ${s.refreshingGit ? "disabled" : ""}>
-            <span class="${s.refreshingGit ? "spin" : ""}" aria-hidden="true">&#8635;</span> Refresh Git
+            <span class="${s.refreshingGit ? "spin" : ""}" aria-hidden="true">&#8635;</span> 刷新 Git
           </button>
         </div>
 
@@ -165,7 +156,7 @@ export function createWorkbench(container, ctx) {
             ? `
           <div class="git-grid">
             <div class="git-box">
-              <div class="git-box-title">Changed Files (${entries.length})</div>
+              <div class="git-box-title">变更文件（${entries.length}）</div>
               ${
                 entries.length
                   ? `
@@ -182,16 +173,16 @@ export function createWorkbench(container, ctx) {
                     .join("")}
                 </ul>
               `
-                  : '<div style="color:var(--text-muted);font-size:11.5px;">Working tree clean.</div>'
+                  : '<div style="color:var(--text-muted);font-size:11.5px;">工作区干净，暂无未提交文件。</div>'
               }
             </div>
 
             <div class="git-box">
-              <div class="git-box-title">Diff Stat</div>
+              <div class="git-box-title">变更统计（Diff Stat）</div>
               ${
                 diffStat.trim()
                   ? `<pre class="git-diff-pre">${escapeHtml(diffStat)}</pre>`
-                  : '<div style="color:var(--text-muted);font-size:11.5px;">No unstaged/staged diff stat.</div>'
+                  : '<div style="color:var(--text-muted);font-size:11.5px;">暂无 Diff Stat 变更摘要。</div>'
               }
             </div>
           </div>
@@ -210,8 +201,8 @@ export function createWorkbench(container, ctx) {
     if (!hasProject) {
       container.innerHTML = `
         <div class="empty-state">
-          <span class="empty-state-title">No Active Project Selected</span>
-          <span>Select or attach a local project from the top bar to browse <code>.cowork/</code> artifacts and Git status.</span>
+          <span class="empty-state-title">尚未选择活动项目</span>
+          <span>请在顶部选择或挂载本地项目目录，即可浏览编辑 <code>.cowork/</code> 产物并查看 Git 状态。</span>
         </div>
       `;
       return;
@@ -224,10 +215,10 @@ export function createWorkbench(container, ctx) {
     container.innerHTML = `
       <div class="workbench-layout">
         <div class="workbench-upper">
-          <aside class="artifact-sidebar" aria-label=".cowork Artifacts">
+          <aside class="artifact-sidebar" aria-label=".cowork 白名单产物列表">
             <div class="sidebar-head">
-              <span>.cowork/ Artifacts</span>
-              <button type="button" class="btn btn-ghost btn-xs" id="btn-refresh-artifacts" title="Refresh artifact list">&#8635;</button>
+              <span>.cowork/ 产物</span>
+              <button type="button" class="btn btn-ghost btn-xs" id="btn-refresh-artifacts" title="刷新产物列表">&#8635;</button>
             </div>
             <ul class="artifact-list">
               ${artifacts
@@ -240,11 +231,11 @@ export function createWorkbench(container, ctx) {
                     data-artifact-name="${escapeHtml(art.name)}"
                   >
                     <div class="artifact-item-top">
-                      <span class="artifact-dot ${art.exists ? "exists" : "missing"}" title="${art.exists ? "Exists on disk" : "Not created yet"}"></span>
+                      <span class="artifact-dot ${art.exists ? "exists" : "missing"}" title="${art.exists ? "磁盘已存在" : "尚未创建"}"></span>
                       <span class="artifact-name">${escapeHtml(art.name)}</span>
                     </div>
                     <div class="artifact-item-sub">
-                      <span>${art.exists ? escapeHtml(formatBytes(art.size_bytes)) : "missing"}</span>
+                      <span>${art.exists ? escapeHtml(formatBytes(art.size_bytes)) : "未创建"}</span>
                       <span>${art.updated_at ? escapeHtml(formatRelativeTime(art.updated_at)) : art.kind.toUpperCase()}</span>
                     </div>
                   </button>
@@ -261,26 +252,26 @@ export function createWorkbench(container, ctx) {
                 <span class="editor-filename">${escapeHtml(selectedName)}</span>
                 ${
                   activeMeta
-                    ? `<span class="chip">${escapeHtml((activeMeta.kind || "").toUpperCase())}</span>`
+                    ? `<span class="chip">${escapeHtml(activeMeta.kind === "json" ? "JSON" : "Markdown")}</span>`
                     : ""
                 }
-                <span id="artifact-dirty-pill" class="pill pill-warning ${dirty ? "" : "hidden"}">&#9679; Unsaved</span>
+                <span id="artifact-dirty-pill" class="pill pill-warning ${dirty ? "" : "hidden"}">&#9679; 未保存修改</span>
               </div>
 
               <div class="editor-actions">
-                <div class="segmented" role="group" aria-label="Editor View Mode">
-                  <button type="button" class="segmented-btn ${viewMode === "preview" ? "active" : ""}" data-view-mode="preview">Preview</button>
-                  <button type="button" class="segmented-btn ${viewMode === "edit" ? "active" : ""}" data-view-mode="edit">Edit</button>
-                  <button type="button" class="segmented-btn ${viewMode === "split" ? "active" : ""}" data-view-mode="split">Split</button>
+                <div class="segmented" role="group" aria-label="视图模式切换">
+                  <button type="button" class="segmented-btn ${viewMode === "preview" ? "active" : ""}" data-view-mode="preview">预览</button>
+                  <button type="button" class="segmented-btn ${viewMode === "edit" ? "active" : ""}" data-view-mode="edit">编辑</button>
+                  <button type="button" class="segmented-btn ${viewMode === "split" ? "active" : ""}" data-view-mode="split">分栏</button>
                 </div>
                 <button
                   type="button"
                   class="btn btn-primary btn-sm"
                   id="btn-save-artifact"
-                  title="Save artifact (Ctrl+S)"
+                  title="保存产物（快捷键 Ctrl+S）"
                   ${saving || (!dirty && loadedArtifact && loadedArtifact.exists) ? "disabled" : ""}
                 >
-                  ${saving ? '<span class="spin">&#9696;</span> Saving...' : "Save"}
+                  ${saving ? '<span class="spin">&#9696;</span> 保存中...' : "保存"}
                 </button>
               </div>
             </div>
@@ -289,8 +280,8 @@ export function createWorkbench(container, ctx) {
               externalUpdateAvailable
                 ? `
               <div class="editor-banner warn">
-                <span>This file was updated on disk while you have unsaved edits.</span>
-                <button type="button" class="btn btn-xs btn-warning" id="btn-reload-disk">Reload from disk</button>
+                <span>检测到该文件在磁盘上已被外部更新，但当前编辑器有未保存修改。</span>
+                <button type="button" class="btn btn-xs btn-warning" id="btn-reload-disk">从磁盘重新加载</button>
               </div>
             `
                 : ""
@@ -301,7 +292,7 @@ export function createWorkbench(container, ctx) {
                 ? `
               <div class="editor-banner error">
                 <span class="mono">${escapeHtml(saveError)}</span>
-                <button type="button" class="btn btn-ghost btn-xs" id="btn-dismiss-error">&#10005;</button>
+                <button type="button" class="btn btn-ghost btn-xs" id="btn-dismiss-error" aria-label="关闭报错">&#10005;</button>
               </div>
             `
                 : ""
@@ -310,7 +301,7 @@ export function createWorkbench(container, ctx) {
             <div class="editor-body mode-${escapeHtml(viewMode)}">
               ${
                 loadingFile
-                  ? '<div class="empty-state"><span class="spin">&#9696;</span><span>Loading artifact...</span></div>'
+                  ? '<div class="empty-state"><span class="spin">&#9696;</span><span>正在加载产物内容...</span></div>'
                   : `
                 ${
                   viewMode === "edit" || viewMode === "split"
@@ -320,11 +311,11 @@ export function createWorkbench(container, ctx) {
                       id="artifact-editor-textarea"
                       class="artifact-textarea"
                       spellcheck="false"
-                      placeholder="Write ${escapeHtml(selectedName)} content here..."
+                      placeholder="在此编写 ${escapeHtml(selectedName)} 的内容..."
                     >${escapeHtml(draftContent)}</textarea>
                     <div class="editor-footer">
-                      <span id="artifact-stats">${lineCount} lines · ${charCount} chars</span>
-                      <span>Ctrl+S to save</span>
+                      <span id="artifact-stats">${lineCount} 行 · ${charCount} 字符</span>
+                      <span>按 Ctrl+S 保存</span>
                     </div>
                   </div>
                 `
@@ -345,14 +336,14 @@ export function createWorkbench(container, ctx) {
       </div>
     `;
 
-    // Wire events
+    // 绑定事件
     container.querySelectorAll("[data-artifact-name]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const nextName = btn.dataset.artifactName;
         if (!nextName || nextName === selectedName) return;
         if (dirty) {
           const proceed = window.confirm(
-            `You have unsaved changes in ${selectedName}. Discard them and open ${nextName}?`
+            `当前文件 ${selectedName} 有未保存修改，确定放弃修改并切换到 ${nextName} 吗？`
           );
           if (!proceed) return;
         }
@@ -405,7 +396,7 @@ export function createWorkbench(container, ctx) {
         const statsEl = container.querySelector("#artifact-stats");
         if (statsEl) {
           const lc = draftContent ? draftContent.split("\n").length : 0;
-          statsEl.textContent = `${lc} lines · ${draftContent.length} chars`;
+          statsEl.textContent = `${lc} 行 · ${draftContent.length} 字符`;
         }
         if (viewMode === "split") {
           const previewEl = container.querySelector("#artifact-preview-pane");
@@ -430,7 +421,7 @@ export function createWorkbench(container, ctx) {
     render,
     openArtifact(name) {
       if (dirty && name !== selectedName) {
-        const ok = window.confirm(`Discard unsaved changes in ${selectedName} and open ${name}?`);
+        const ok = window.confirm(`当前文件 ${selectedName} 有未保存修改，确定放弃修改并打开 ${name} 吗？`);
         if (!ok) return;
       }
       loadArtifact(name);

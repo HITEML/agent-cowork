@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>dev-cowork · Multi-Agent Control Plane</title>
+  <title>dev-cowork · 多 Agent 协同控制面</title>
   <link
     rel="icon"
     type="image/svg+xml"
@@ -23,19 +23,19 @@
 </head>
 <body>
   <div id="app" class="app-shell">
-    <!-- Sticky Top Control Bar -->
-    <header id="topbar" class="topbar" aria-label="Control Plane Top Bar"></header>
+    <!-- 顶部控制栏 -->
+    <header id="topbar" class="topbar" aria-label="控制面顶栏"></header>
 
-    <!-- Onboarding Banner (shown when active_project === null / 409 no_project_selected) -->
+    <!-- 未选项目引导横幅（当 active_project === null / 409 no_project_selected 时展示） -->
     <section id="onboarding-banner" class="onboarding-banner hidden" aria-live="polite"></section>
 
-    <!-- Five-Role (Six-Specialty) Interactive Pipeline Board -->
-    <section id="pipeline-section" class="pipeline-section" aria-label="Multi-Agent Pipeline"></section>
+    <!-- 五角色（六专岗）可视化协同流水线 -->
+    <section id="pipeline-section" class="pipeline-section" aria-label="多 Agent 执行流水线"></section>
 
-    <!-- Main Two-Column Mission Control Workspace -->
+    <!-- 双栏工程控制主工作区 -->
     <main id="workspace" class="workspace">
-      <!-- Left Primary Pane: Workbench & Review Triage -->
-      <section class="workspace-main panel" aria-label="Workspace Panel">
+      <!-- 左侧主面板：产物工作台 / 审查分流板 -->
+      <section class="workspace-main panel" aria-label="主工作区">
         <div class="workspace-tabs" role="tablist">
           <button
             type="button"
@@ -47,7 +47,7 @@
             aria-controls="workbench-pane"
           >
             <span class="tab-icon" aria-hidden="true">&#9638;</span>
-            <span>Artifact Workbench</span>
+            <span>产物工作台</span>
             <span class="tab-meta mono" id="tab-badge-artifacts">8</span>
           </button>
           <button
@@ -60,7 +60,7 @@
             aria-controls="triage-pane"
           >
             <span class="tab-icon" aria-hidden="true">&#9873;</span>
-            <span>Review Triage</span>
+            <span>审查分流板</span>
             <span class="tab-meta mono" id="tab-badge-triage">0</span>
           </button>
         </div>
@@ -69,18 +69,18 @@
         <div id="triage-pane" class="tab-pane hidden" role="tabpanel" aria-labelledby="tab-btn-triage"></div>
       </section>
 
-      <!-- Right Telemetry Pane: Live SSE Terminal & Job History -->
-      <aside id="terminal-pane" class="workspace-terminal panel" aria-label="Live SSE Terminal"></aside>
+      <!-- 右侧遥测面板：实时 SSE 日志终端与历史任务 -->
+      <aside id="terminal-pane" class="workspace-terminal panel" aria-label="实时 SSE 日志终端"></aside>
     </main>
 
-    <!-- Compact Telemetry Footer -->
-    <footer id="statusbar" class="statusbar" aria-label="System Telemetry"></footer>
+    <!-- 底部系统遥测状态栏 -->
+    <footer id="statusbar" class="statusbar" aria-label="系统遥测状态栏"></footer>
   </div>
 
-  <!-- Modal Portal -->
+  <!-- 模态弹窗挂载点 -->
   <div id="modal-root" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-hidden="true"></div>
 
-  <!-- Toast Stack -->
+  <!-- 通知提示栈 -->
   <div id="toast-root" class="toast-stack" aria-live="polite" aria-atomic="false"></div>
 
   <script type="module" src="./app.js"></script>

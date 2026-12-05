@@ -8,7 +8,7 @@ export class ApiError extends Error {
     this.name = "ApiError";
     this.status = status;
     this.code = code || "api_error";
-    this.detail = detail || `Request failed with status ${status}`;
+    this.detail = detail || `请求失败（HTTP ${status}）`;
     this.payload = payload;
   }
 }
@@ -38,7 +38,7 @@ async function requestJson(path, options = {}) {
   try {
     response = await fetch(path, init);
   } catch (err) {
-    throw new ApiError(0, "network_error", err instanceof Error ? err.message : "Network request failed");
+    throw new ApiError(0, "network_error", err instanceof Error ? err.message : "网络请求失败");
   }
 
   const data = await parseJsonSafe(response);
@@ -49,7 +49,7 @@ async function requestJson(path, options = {}) {
         ? data.detail
         : data && typeof data.stderr === "string" && data.stderr.trim()
           ? data.stderr.trim()
-          : `Request failed (HTTP ${response.status})`;
+          : `请求失败（HTTP ${response.status}）`;
     throw new ApiError(response.status, code, detail, data);
   }
   return data;
@@ -100,7 +100,7 @@ export const api = {
         }),
       });
     } catch (err) {
-      throw new ApiError(0, "network_error", err instanceof Error ? err.message : "Network request failed");
+      throw new ApiError(0, "network_error", err instanceof Error ? err.message : "网络请求失败");
     }
 
     const data = await parseJsonSafe(response);

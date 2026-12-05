@@ -3,69 +3,86 @@ import { escapeHtml } from "../markdown.js";
 const ROLE_META = {
   leader: {
     step: "1",
-    label: "Leader",
-    subtitle: "Plan · Orchestrate · Accept",
+    label: "Leader 统筹",
+    subtitle: "任务拆解 · 调度 · 终审验收",
     claudeRouted: false,
     defaultPrompt:
-      "Review .cowork/01_TASK_BRIEF.md and current repository state. Break down tasks, validate dependencies, and update .cowork/01_TASK_BRIEF.md with acceptance criteria.",
+      "请审阅 .cowork/01_TASK_BRIEF.md 与当前仓库状态，完成任务拆解、依赖梳理与验收标准定义，并更新 .cowork/01_TASK_BRIEF.md。",
   },
   designer: {
     step: "2",
-    label: "Designer",
-    subtitle: "Architecture · UI/API Spec",
+    label: "Designer 架构规划",
+    subtitle: "架构设计 · UI 与 API 契约",
     claudeRouted: true,
     defaultPrompt:
-      "Read .cowork/01_TASK_BRIEF.md and produce/update .cowork/02_DESIGN_SPEC.md and .cowork/API_CONTRACT.json with clear interfaces, visual layout, and edge cases.",
+      "请阅读 .cowork/01_TASK_BRIEF.md，编写或更新 .cowork/02_DESIGN_SPEC.md 与 .cowork/API_CONTRACT.json，明确模块边界、接口字段、交互布局与边界条件。",
   },
   operator_frontend: {
     step: "3a",
-    label: "Operator-Frontend",
-    subtitle: "UI · Components · UX",
+    label: "Operator 前端编码",
+    subtitle: "界面组件 · 样式 · 交互体验",
     claudeRouted: true,
     defaultPrompt:
-      "Read .cowork/02_DESIGN_SPEC.md and .cowork/API_CONTRACT.json. Implement the frontend changes strictly within the frontend module scope and record verification notes in .cowork/03_IMPL_FRONTEND.md.",
+      "请严格依据 .cowork/02_DESIGN_SPEC.md 与 .cowork/API_CONTRACT.json 编写前端实现（仅修改前端范围），并将实现说明与验证记录写入 .cowork/03_IMPL_FRONTEND.md。",
   },
   operator_backend: {
     step: "3b",
-    label: "Operator-Backend",
-    subtitle: "API · Data · Unit Tests",
+    label: "Operator 后端编码",
+    subtitle: "接口实现 · 数据模型 · 单测",
     claudeRouted: false,
     defaultPrompt:
-      "Read .cowork/02_DESIGN_SPEC.md and .cowork/API_CONTRACT.json. Implement backend routes, business logic, and tests, then document results in .cowork/03_IMPL_BACKEND.md.",
+      "请严格依据 .cowork/02_DESIGN_SPEC.md 与 .cowork/API_CONTRACT.json 实现后端路由、核心业务逻辑与单元测试，并将结果记录至 .cowork/03_IMPL_BACKEND.md。",
   },
   writer: {
     step: "4",
-    label: "Writer",
-    subtitle: "Docs · Release Notes",
+    label: "Writer 文档写作",
+    subtitle: "使用文档 · 变更日志 · 交付说明",
     claudeRouted: false,
     defaultPrompt:
-      "Summarize implemented backend and frontend changes from .cowork/03_IMPL_BACKEND.md and .cowork/03_IMPL_FRONTEND.md into .cowork/04_DOCS_LOG.md and project README/changelog.",
+      "请汇总 .cowork/03_IMPL_BACKEND.md 与 .cowork/03_IMPL_FRONTEND.md 的改动，更新 .cowork/04_DOCS_LOG.md 及项目 README/变更日志。",
   },
   reviewer_dual: {
     step: "5",
-    label: "Reviewer (Dual)",
-    subtitle: "Claude + GPT Independent Audit",
+    label: "Reviewer 独立双审",
+    subtitle: "Claude + GPT 双模型交叉审查",
     claudeRouted: true,
     defaultPrompt:
-      "Perform an independent dual-model code review against .cowork/01_TASK_BRIEF.md, .cowork/02_DESIGN_SPEC.md, and git diff. Record tagged findings ([FRONTEND]/[BACKEND]/[DOC]/[DESIGN]) in .cowork/05_REVIEW_REPORT.md.",
+      "请对照 .cowork/01_TASK_BRIEF.md、.cowork/02_DESIGN_SPEC.md 与当前 Git 变更执行独立双模型代码审查，并将带 [FRONTEND]/[BACKEND]/[DOC]/[DESIGN] 标签的问题写入 .cowork/05_REVIEW_REPORT.md。",
   },
   reviewer_claude: {
     step: "5a",
-    label: "Reviewer (Claude)",
-    subtitle: "Claude Independent Review",
+    label: "Reviewer 单审 (Claude)",
+    subtitle: "Claude 架构与交互审查",
     claudeRouted: true,
     defaultPrompt:
-      "Run a focused Claude code review on UX, architecture, and security edge cases. Record tagged findings ([FRONTEND]/[BACKEND]/[DOC]/[DESIGN]) in .cowork/05_REVIEW_REPORT.md.",
+      "请执行 Claude 专项代码审查，重点关注架构一致性、前端交互、安全与边界条件，并将带标签的问题写入 .cowork/05_REVIEW_REPORT.md。",
   },
   reviewer_gpt: {
     step: "5b",
-    label: "Reviewer (GPT)",
-    subtitle: "GPT/Codex Independent Review",
+    label: "Reviewer 单审 (GPT)",
+    subtitle: "GPT/Codex 逻辑与测试审查",
     claudeRouted: false,
     defaultPrompt:
-      "Run a focused GPT/Codex code review on correctness, concurrency, API contracts, and test coverage. Record tagged findings in .cowork/05_REVIEW_REPORT.md.",
+      "请执行 GPT/Codex 专项代码审查，重点关注正确性、并发安全、接口契约与测试覆盖，并将带标签的问题写入 .cowork/05_REVIEW_REPORT.md。",
   },
 };
+
+const STAGE_STATUS_LABELS = {
+  idle: "空闲",
+  pending: "待执行",
+  running: "运行中",
+  queued: "排队中",
+  passed: "已通过",
+  completed: "已完成",
+  failed: "失败",
+  cancelled: "已取消",
+  rework: "需返工",
+  skipped: "已跳过",
+};
+
+function formatStageStatus(status) {
+  return STAGE_STATUS_LABELS[status] || status || "空闲";
+}
 
 function statusPillClass(status) {
   switch (status) {
@@ -93,7 +110,7 @@ function getEffectiveRouteInfo(role, coworkState, routing) {
       transport: "leader-host",
       model: (coworkState && coworkState.active_leader) || "codex",
       fallback: false,
-      reason: "Active Leader host from STATE.json",
+      reason: "来自 STATE.json 的当前统筹主机",
     };
   }
   if (role === "designer") {
@@ -119,7 +136,7 @@ function getEffectiveRouteInfo(role, coworkState, routing) {
       transport: "codex-exec",
       model: "workspace-write",
       fallback: false,
-      reason: "Codex backend execution track",
+      reason: "Codex 后端编码与测试轨道",
     };
   }
   if (role === "writer") {
@@ -127,17 +144,17 @@ function getEffectiveRouteInfo(role, coworkState, routing) {
       transport: "cowork-writer",
       model: "gemini-4-neon-high",
       fallback: false,
-      reason: "Gemini documentation writer",
+      reason: "Gemini 文档写作专岗",
     };
   }
   if (role === "reviewer_dual") {
     const r = routing && routing.reviewer_claude;
     const claudeModel = (r && r.model) || "claude-opus-5-5-high";
     return {
-      transport: r && r.fallback_used ? `${r.transport} + codex` : "dual (Claude + GPT)",
+      transport: r && r.fallback_used ? `${r.transport} + codex` : "Claude + GPT 双审",
       model: `${claudeModel} + GPT`,
       fallback: Boolean(r && r.fallback_used),
-      reason: (r && r.reason) || "Independent Claude + GPT dual review",
+      reason: (r && r.reason) || "Claude 与 GPT 独立交叉审查",
     };
   }
   if (role === "reviewer_claude") {
@@ -153,7 +170,7 @@ function getEffectiveRouteInfo(role, coworkState, routing) {
     transport: "codex-exec",
     model: "read-only review",
     fallback: false,
-    reason: "GPT/Codex independent review",
+    reason: "GPT/Codex 只读独立代码审查",
   };
 }
 
@@ -177,7 +194,7 @@ export function openDispatchModal(ctx, options = {}) {
   function renderModal() {
     const showClaudeOptions = Boolean(meta.claudeRouted);
     const showNeonToggle = role === "operator_frontend";
-    const modalTitle = options.title || `Dispatch ${meta.label} (${role})`;
+    const modalTitle = options.title || `派发任务 · ${meta.label}`;
 
     const html = `
       <div class="modal-dialog" role="document">
@@ -186,17 +203,17 @@ export function openDispatchModal(ctx, options = {}) {
             <span class="role-step-num">${escapeHtml(meta.step)}</span>
             <h3 class="modal-title">${escapeHtml(modalTitle)}</h3>
           </div>
-          <button type="button" class="btn btn-ghost btn-xs" data-action="close-modal" aria-label="Close">&#10005;</button>
+          <button type="button" class="btn btn-ghost btn-xs" data-action="close-modal" aria-label="关闭弹窗">&#10005;</button>
         </div>
         <div class="modal-body">
           <div class="role-meta-row">
-            <span class="chip">role: ${escapeHtml(role)}</span>
+            <span class="chip">角色：${escapeHtml(role)}</span>
             <span class="chip ${routeInfo.fallback ? "chip-fallback" : ""}" title="${escapeHtml(routeInfo.reason)}">
               ${escapeHtml(routeInfo.transport)} · ${escapeHtml(routeInfo.model)}
             </span>
             ${
               reviewTagId
-                ? `<span class="pill pill-warning mono">review_tag_id: ${escapeHtml(reviewTagId)}</span>`
+                ? `<span class="pill pill-warning mono">关联审查项：${escapeHtml(reviewTagId)}</span>`
                 : ""
             }
           </div>
@@ -209,7 +226,7 @@ export function openDispatchModal(ctx, options = {}) {
 
           <form id="dispatch-role-form" style="display:flex;flex-direction:column;gap:11px;">
             <div class="form-field">
-              <label for="dispatch-prompt-textarea">Prompt Instructions</label>
+              <label for="dispatch-prompt-textarea">任务指令（Prompt）</label>
               <textarea
                 id="dispatch-prompt-textarea"
                 name="prompt"
@@ -222,7 +239,7 @@ export function openDispatchModal(ctx, options = {}) {
 
             <div class="form-row-2">
               <div class="form-field">
-                <label for="dispatch-model-input">Model Override (optional)</label>
+                <label for="dispatch-model-input">覆盖模型（可选）</label>
                 <input
                   id="dispatch-model-input"
                   name="model"
@@ -238,10 +255,10 @@ export function openDispatchModal(ctx, options = {}) {
                 showClaudeOptions
                   ? `
                 <div class="form-field">
-                  <label for="dispatch-transport-select">Claude Transport Override</label>
+                  <label for="dispatch-transport-select">覆盖 Claude 通道（可选）</label>
                   <select id="dispatch-transport-select" name="claude_transport" class="select mono" ${submitting ? "disabled" : ""}>
-                    <option value="" ${transportOverride === "" ? "selected" : ""}>(inherit: ${escapeHtml((s.coworkState && s.coworkState.claude_transport) || "auto")})</option>
-                    <option value="auto" ${transportOverride === "auto" ? "selected" : ""}>auto</option>
+                    <option value="" ${transportOverride === "" ? "selected" : ""}>（沿用项目配置：${escapeHtml((s.coworkState && s.coworkState.claude_transport) || "auto")}）</option>
+                    <option value="auto" ${transportOverride === "auto" ? "selected" : ""}>auto（自动）</option>
                     <option value="agy" ${transportOverride === "agy" ? "selected" : ""}>agy</option>
                     <option value="claude-review" ${transportOverride === "claude-review" ? "selected" : ""}>claude-review</option>
                   </select>
@@ -249,8 +266,8 @@ export function openDispatchModal(ctx, options = {}) {
               `
                   : `
                 <div class="form-field">
-                  <label>Active Project</label>
-                  <input class="input mono" type="text" readonly value="${escapeHtml(s.activeProject || "(none)")}" />
+                  <label>当前活动项目</label>
+                  <input class="input mono" type="text" readonly value="${escapeHtml(s.activeProject || "（未选择）")}" />
                 </div>
               `
               }
@@ -262,8 +279,8 @@ export function openDispatchModal(ctx, options = {}) {
               <label class="checkbox-row">
                 <input type="checkbox" name="allow_neon_fallback" ${allowNeon ? "checked" : ""} ${submitting ? "disabled" : ""} />
                 <span>
-                  <strong>Allow Neon fallback for this job (<code>allow_neon_fallback</code>)</strong>
-                  <span class="checkbox-hint">If Claude quota is depleted, route this frontend task to <code>gemini-4-neon-high</code>.</span>
+                  <strong>允许本次前端任务使用 Neon 兜底（<code>allow_neon_fallback</code>）</strong>
+                  <span class="checkbox-hint">当 Claude 额度耗尽时，自动切换至 <code>gemini-4-neon-high</code> 执行此前端任务。</span>
                 </span>
               </label>
             `
@@ -272,9 +289,9 @@ export function openDispatchModal(ctx, options = {}) {
           </form>
         </div>
         <div class="modal-footer">
-          <button type="button" class="btn" data-action="close-modal">Cancel</button>
+          <button type="button" class="btn" data-action="close-modal">取消</button>
           <button type="submit" form="dispatch-role-form" class="btn btn-primary" ${submitting ? "disabled" : ""}>
-            ${submitting ? '<span class="spin">&#9696;</span> Dispatching...' : "Run Job (202)"}
+            ${submitting ? '<span class="spin">&#9696;</span> 派发中...' : "确认派发任务"}
           </button>
         </div>
       </div>
@@ -296,7 +313,7 @@ export function openDispatchModal(ctx, options = {}) {
         allowNeon = fd.get("allow_neon_fallback") === "on";
 
         if (!promptValue) {
-          errorMsg = "Prompt cannot be empty.";
+          errorMsg = "任务指令不能为空。";
           renderModal();
           return;
         }
@@ -318,7 +335,7 @@ export function openDispatchModal(ctx, options = {}) {
           await ctx.actions.runJob(payload);
           ctx.closeModal();
         } catch (err) {
-          errorMsg = err.detail || err.message || "Failed to dispatch job";
+          errorMsg = err.detail || err.message || "派发任务失败";
           submitting = false;
           renderModal();
         }
@@ -355,9 +372,9 @@ export function createPipeline(container, ctx) {
             <span class="role-step-num">${escapeHtml(meta.step)}</span>
             <span class="role-name-text">${escapeHtml(meta.label)}</span>
           </div>
-          <span class="pill ${statusPillClass(stageStatus)}">
+          <span class="pill ${statusPillClass(stageStatus)}" title="阶段状态：${escapeHtml(stageStatus)}">
             <span class="dot ${stageStatus === "running" ? "dot-pulse" : ""}"></span>
-            ${escapeHtml(stageStatus)}
+            ${escapeHtml(formatStageStatus(stageStatus))}
           </span>
         </div>
 
@@ -368,22 +385,22 @@ export function createPipeline(container, ctx) {
           >
             ${route.fallback ? "&#9888; " : ""}${escapeHtml(route.model)}
           </span>
-          <span class="chip" title="Effective transport">${escapeHtml(route.transport)}</span>
+          <span class="chip" title="当前生效通道">${escapeHtml(route.transport)}</span>
         </div>
 
         ${
           threadId
             ? `
           <div class="role-thread-row">
-            <span class="role-thread-id" title="Active thread_id: ${escapeHtml(threadId)}">
-              thread: ${escapeHtml(threadId)}
+            <span class="role-thread-id" title="会话 thread_id：${escapeHtml(threadId)}">
+              会话：${escapeHtml(threadId)}
             </span>
             <button
               type="button"
               class="btn btn-ghost btn-xs"
               data-copy-thread="${escapeHtml(threadId)}"
-              title="Copy thread_id"
-            >Copy</button>
+              title="复制 thread_id"
+            >复制</button>
           </div>
         `
             : ""
@@ -396,7 +413,7 @@ export function createPipeline(container, ctx) {
             data-run-role="${escapeHtml(role)}"
             ${disabled ? "disabled" : ""}
           >
-            ${runningJob ? "Run Another" : "&#9654; Run Step"}
+            ${runningJob ? "再次派发" : "&#9654; 运行此环节"}
           </button>
           ${
             runningJob
@@ -405,8 +422,8 @@ export function createPipeline(container, ctx) {
               type="button"
               class="btn btn-sm"
               data-focus-job="${escapeHtml(runningJob.job_id)}"
-              title="Focus running job in Terminal"
-            >Logs</button>
+              title="在右侧终端聚焦查看实时日志"
+            >日志</button>
           `
               : ""
           }
@@ -422,16 +439,16 @@ export function createPipeline(container, ctx) {
               style="flex:1;"
               data-run-role="reviewer_claude"
               ${disabled ? "disabled" : ""}
-              title="Run Claude reviewer only"
-            >Claude only</button>
+              title="仅运行 Claude 单模型审查"
+            >仅跑 Claude</button>
             <button
               type="button"
               class="btn btn-xs"
               style="flex:1;"
               data-run-role="reviewer_gpt"
               ${disabled ? "disabled" : ""}
-              title="Run GPT/Codex reviewer only"
-            >GPT only</button>
+              title="仅运行 GPT/Codex 单模型审查"
+            >仅跑 GPT</button>
           </div>
         `
             : ""
@@ -449,19 +466,19 @@ export function createPipeline(container, ctx) {
       <div class="pipeline-card">
         <div class="pipeline-header">
           <div class="pipeline-title">
-            <span>Five-Role (Six-Specialty) Execution Pipeline</span>
+            <span>五角色（六专岗）协同执行流水线</span>
             <span class="pill ${runningCount > 0 ? "pill-running" : "pill-idle"}">
               <span class="dot ${runningCount > 0 ? "dot-pulse" : ""}"></span>
-              ${runningCount > 0 ? `${runningCount} active job${runningCount > 1 ? "s" : ""}` : "Standby"}
+              ${runningCount > 0 ? `${runningCount} 个任务运行中` : "待命"}
             </span>
           </div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <span class="mono" style="font-size:11px;color:var(--text-muted);">
-              ${s.activeProject ? escapeHtml(s.activeProject) : "Select or attach a project to enable dispatch"}
+              ${s.activeProject ? escapeHtml(s.activeProject) : "请先在顶部选择或挂载项目以启用任务派发"}
             </span>
             ${
               cowork.updated_at
-                ? `<span class="chip" title="STATE.json updated_at">state: ${escapeHtml(cowork.schema_version || "1.0")}</span>`
+                ? `<span class="chip" title="STATE.json 架构版本">状态 v${escapeHtml(cowork.schema_version || "1.0")}</span>`
                 : ""
             }
           </div>
@@ -478,7 +495,7 @@ export function createPipeline(container, ctx) {
             </svg>
           </div>
 
-          <div class="pipeline-fork" aria-label="Parallel Operator Track">
+          <div class="pipeline-fork" aria-label="前后端并行编码双轨">
             ${renderNode("operator_frontend")}
             ${renderNode("operator_backend")}
           </div>
@@ -515,9 +532,9 @@ export function createPipeline(container, ctx) {
         const tid = btn.dataset.copyThread || "";
         try {
           await navigator.clipboard.writeText(tid);
-          ctx.toast("Copied thread_id", "success", tid);
+          ctx.toast("已复制会话 ID", "success", tid);
         } catch (_) {
-          ctx.toast("Copy failed", "warning", tid);
+          ctx.toast("复制失败", "warning", tid);
         }
       });
     });

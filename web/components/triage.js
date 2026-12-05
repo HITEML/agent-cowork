@@ -10,6 +10,33 @@ const TAG_DEFAULT_ROLE = {
   DESIGN: "designer",
 };
 
+const ROLE_DISPLAY_NAMES = {
+  leader: "Leader 统筹",
+  designer: "Designer 架构规划",
+  operator_frontend: "Operator 前端编码",
+  operator_backend: "Operator 后端编码",
+  writer: "Writer 文档写作",
+  reviewer_dual: "Reviewer 独立双审",
+  reviewer_claude: "Reviewer 单审 (Claude)",
+  reviewer_gpt: "Reviewer 单审 (GPT)",
+};
+
+const SEVERITY_LABELS = {
+  BLOCKER: "阻塞 BLOCKER",
+  MAJOR: "严重 MAJOR",
+  MINOR: "轻微 MINOR",
+  INFO: "提示 INFO",
+};
+
+function formatRoleDisplay(role) {
+  return ROLE_DISPLAY_NAMES[role] || role || "";
+}
+
+function formatSeverityLabel(severity) {
+  const key = String(severity || "").toUpperCase();
+  return SEVERITY_LABELS[key] || severity || "轻微";
+}
+
 function severityPillClass(severity) {
   switch (String(severity || "").toUpperCase()) {
     case "BLOCKER":
@@ -34,35 +61,39 @@ function isOpenStatus(status) {
   return s !== "RESOLVED" && s !== "FIXED" && s !== "CLOSED";
 }
 
+function formatItemStatus(status) {
+  return isOpenStatus(status) ? "待处理 OPEN" : "已解决 RESOLVED";
+}
+
 function buildItemFixPrompt(item) {
   const lines = [
-    `Fix review finding ${item.id} [${item.tag}] (${item.severity}) from .cowork/05_REVIEW_REPORT.md:L${item.line}.`,
-    item.location ? `Location: ${item.location}` : "",
-    item.source_reviewer ? `Reported by: ${item.source_reviewer}` : "",
-    `Summary: ${item.summary}`,
+    `请修复来自 .cowork/05_REVIEW_REPORT.md:L${item.line} 的审查问题 ${item.id} [${item.tag}]（严重度：${item.severity}）。`,
+    item.location ? `涉及位置：${item.location}` : "",
+    item.source_reviewer ? `提出方：${item.source_reviewer}` : "",
+    `问题描述：${item.summary}`,
     "",
-    "Instructions:",
-    "1. Inspect the referenced code/artifact and implement a clean, minimal fix.",
-    "2. Run relevant verification checks/tests for your scope.",
-    "3. Summarize the fix so Leader can mark this finding RESOLVED in .cowork/05_REVIEW_REPORT.md.",
+    "执行要求：",
+    "1. 检查对应代码或产物，实施清晰且最小范围的修复。",
+    "2. 运行职责范围内的校验或单元测试确认无回归。",
+    "3. 汇总修改与验证结果，便于 Leader 在 .cowork/05_REVIEW_REPORT.md 中将该项标记为 RESOLVED。",
   ];
   return lines.filter((l, idx) => l !== "" || idx >= 4).join("\n");
 }
 
 function buildGroupFixPrompt(tag, items) {
   const header = [
-    `Batch rework for ${items.length} OPEN [${tag}] review finding(s) from .cowork/05_REVIEW_REPORT.md:`,
+    `请批量返工修复 .cowork/05_REVIEW_REPORT.md 中 ${items.length} 条待处理的 [${tag}] 审查问题：`,
     "",
   ];
   const body = items.map((item, idx) => {
     const loc = item.location ? ` @ ${item.location}` : "";
-    return `${idx + 1}. ${item.id} (${item.severity}, L${item.line}${loc}): ${item.summary}`;
+    return `${idx + 1}. ${item.id}（${item.severity}，L${item.line}${loc}）：${item.summary}`;
   });
   const footer = [
     "",
-    "Instructions:",
-    "1. Address every OPEN finding listed above within your allowed scope.",
-    "2. Verify with tests/checks and report exact evidence for each item ID.",
+    "执行要求：",
+    "1. 在允许的职责范围内逐条修复上述待处理问题。",
+    "2. 执行对应测试/校验，并按问题 ID 逐项汇报修复与验证证据。",
   ];
   return [...header, ...body, ...footer].join("\n");
 }
@@ -77,8 +108,8 @@ export function createTriage(container, ctx) {
     if (!s.activeProject) {
       container.innerHTML = `
         <div class="empty-state">
-          <span class="empty-state-title">No Active Project Selected</span>
-          <span>Select or attach a project to inspect review findings from <code>.cowork/05_REVIEW_REPORT.md</code>.</span>
+          <span class="empty-state-title">尚未选择活动项目</span>
+          <span>请在顶部选择或挂载项目，以解析 <code>.cowork/05_REVIEW_REPORT.md</code> 中的审查标签。</span>
         </div>
       `;
       return;
@@ -102,12 +133,18 @@ export function createTriage(container, ctx) {
       if (list.length > 0) grouped.set(tag, list);
     }
 
+    const statusOptions = [
+      { key: "ALL", label: "全部" },
+      { key: "OPEN", label: "待处理" },
+      { key: "RESOLVED", label: "已解决" },
+    ];
+
     container.innerHTML = `
       <div class="triage-layout">
         <div class="triage-toolbar">
-          <div class="triage-filters" role="group" aria-label="Filter by Tag">
+          <div class="triage-filters" role="group" aria-label="按标签筛选">
             <button type="button" class="filter-pill ${tagFilter === "ALL" ? "active" : ""}" data-tag-filter="ALL">
-              All <span class="mono">${items.length}</span>
+              全部 <span class="mono">${items.length}</span>
             </button>
             ${TAG_ORDER.map(
               (tag) => `
@@ -119,19 +156,19 @@ export function createTriage(container, ctx) {
           </div>
 
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-            <div class="segmented" role="group" aria-label="Filter by Status">
-              ${["ALL", "OPEN", "RESOLVED"]
+            <div class="segmented" role="group" aria-label="按处理状态筛选">
+              ${statusOptions
                 .map(
-                  (st) => `
-                <button type="button" class="segmented-btn ${statusFilter === st ? "active" : ""}" data-status-filter="${st}">
-                  ${st}
+                  (opt) => `
+                <button type="button" class="segmented-btn ${statusFilter === opt.key ? "active" : ""}" data-status-filter="${opt.key}">
+                  ${opt.label}
                 </button>
               `
                 )
                 .join("")}
             </div>
-            <button type="button" class="btn btn-xs" id="btn-refresh-triage" title="Re-parse 05_REVIEW_REPORT.md">
-              &#8635; Refresh
+            <button type="button" class="btn btn-xs" id="btn-refresh-triage" title="重新解析 05_REVIEW_REPORT.md">
+              &#8635; 刷新
             </button>
           </div>
         </div>
@@ -141,22 +178,22 @@ export function createTriage(container, ctx) {
             !exists
               ? `
             <div class="empty-state">
-              <span class="empty-state-title">05_REVIEW_REPORT.md not found</span>
-              <span>Run the Dual Reviewer stage to generate tagged review findings (<code>[FRONTEND]</code>, <code>[BACKEND]</code>, <code>[DOC]</code>, <code>[DESIGN]</code>).</span>
+              <span class="empty-state-title">尚未生成 05_REVIEW_REPORT.md</span>
+              <span>请先运行“Reviewer 独立双审”生成带 <code>[FRONTEND]</code> / <code>[BACKEND]</code> / <code>[DOC]</code> / <code>[DESIGN]</code> 标签的审查报告。</span>
               <div style="display:flex;gap:8px;margin-top:6px;">
-                <button type="button" class="btn btn-primary btn-sm" id="btn-triage-run-review">&#9654; Run Dual Reviewer</button>
-                <button type="button" class="btn btn-sm" id="btn-triage-open-report">Open 05_REVIEW_REPORT.md</button>
+                <button type="button" class="btn btn-primary btn-sm" id="btn-triage-run-review">&#9654; 运行独立双审</button>
+                <button type="button" class="btn btn-sm" id="btn-triage-open-report">打开 05_REVIEW_REPORT.md</button>
               </div>
             </div>
           `
               : filteredItems.length === 0
                 ? `
             <div class="empty-state">
-              <span class="empty-state-title">No matching review items</span>
+              <span class="empty-state-title">暂无匹配的审查项</span>
               <span>${
                 items.length === 0
-                  ? "05_REVIEW_REPORT.md exists, but no tagged [FRONTEND]/[BACKEND]/[DOC]/[DESIGN] findings were parsed."
-                  : "Adjust tag or status filters to see other findings."
+                  ? "05_REVIEW_REPORT.md 已存在，但暂未解析到带 [FRONTEND]/[BACKEND]/[DOC]/[DESIGN] 标签的问题条目。"
+                  : "可调整上方标签或状态筛选条件以查看其他审查条目。"
               }</span>
             </div>
           `
@@ -165,15 +202,16 @@ export function createTriage(container, ctx) {
                       const openItems = groupItems.filter((it) => isOpenStatus(it.status));
                       const targetRole =
                         (groupItems[0] && groupItems[0].target_role) || TAG_DEFAULT_ROLE[tag] || "leader";
+                      const targetRoleLabel = formatRoleDisplay(targetRole);
                       const batchKey = `batch:${tag}`;
                       return `
-                  <section class="triage-group" aria-label="${escapeHtml(tag)} Findings">
+                  <section class="triage-group" aria-label="${escapeHtml(tag)} 审查问题分组">
                     <div class="triage-group-head">
                       <div class="triage-group-left">
                         <span class="md-tag-badge">[${escapeHtml(tag)}]</span>
-                        <span class="chip">target: ${escapeHtml(targetRole)}</span>
+                        <span class="chip" title="目标角色枚举：${escapeHtml(targetRole)}">目标：${escapeHtml(targetRoleLabel)}</span>
                         <span class="pill ${openItems.length > 0 ? "pill-warning" : "pill-passed"}">
-                          ${openItems.length} OPEN / ${groupItems.length} shown
+                          ${openItems.length} 待处理 / 显示 ${groupItems.length} 条
                         </span>
                       </div>
                       <button
@@ -184,8 +222,8 @@ export function createTriage(container, ctx) {
                       >
                         ${
                           dispatchingKey === batchKey
-                            ? '<span class="spin">&#9696;</span> Dispatching...'
-                            : `Dispatch All OPEN (${openItems.length}) &#8594; ${escapeHtml(targetRole)}`
+                            ? '<span class="spin">&#9696;</span> 派发中...'
+                            : `批量派发本组待处理（${openItems.length}）&#8594; ${escapeHtml(targetRoleLabel)}`
                         }
                       </button>
                     </div>
@@ -195,16 +233,17 @@ export function createTriage(container, ctx) {
                         .map((item) => {
                           const itemKey = `item:${item.id}`;
                           const open = isOpenStatus(item.status);
+                          const itemRoleLabel = formatRoleDisplay(item.target_role);
                           return `
                         <article class="triage-item">
                           <div class="triage-item-top">
                             <div class="triage-item-badges">
                               <span class="chip mono" style="font-weight:700;">${escapeHtml(item.id)}</span>
-                              <span class="pill ${severityPillClass(item.severity)}">${escapeHtml(item.severity)}</span>
-                              <span class="pill ${statusPillClass(item.status)}">${escapeHtml(item.status || "OPEN")}</span>
+                              <span class="pill ${severityPillClass(item.severity)}">${escapeHtml(formatSeverityLabel(item.severity))}</span>
+                              <span class="pill ${statusPillClass(item.status)}">${escapeHtml(formatItemStatus(item.status))}</span>
                               ${
                                 item.source_reviewer
-                                  ? `<span class="chip" title="Source reviewer">${escapeHtml(item.source_reviewer)}</span>`
+                                  ? `<span class="chip" title="提出审查方">${escapeHtml(item.source_reviewer)}</span>`
                                   : ""
                               }
                             </div>
@@ -213,19 +252,19 @@ export function createTriage(container, ctx) {
                                 type="button"
                                 class="btn btn-xs"
                                 data-edit-dispatch="${escapeHtml(item.id)}"
-                                title="Customize prompt before dispatching"
-                              >Edit &amp; Run</button>
+                                title="打开弹窗自定义指令后再派发"
+                              >编辑指令</button>
                               <button
                                 type="button"
                                 class="btn btn-xs ${open ? "btn-primary" : ""}"
                                 data-quick-dispatch="${escapeHtml(item.id)}"
                                 ${dispatchingKey === itemKey ? "disabled" : ""}
-                                title="Immediately dispatch fix to ${escapeHtml(item.target_role)}"
+                                title="一键派发修复任务给 ${escapeHtml(itemRoleLabel)}（${escapeHtml(item.target_role)}）"
                               >
                                 ${
                                   dispatchingKey === itemKey
                                     ? '<span class="spin">&#9696;</span>'
-                                    : `Dispatch &#8594; ${escapeHtml(item.target_role)}`
+                                    : `一键派发修复 &#8594; ${escapeHtml(itemRoleLabel)}`
                                 }
                               </button>
                             </div>
@@ -238,10 +277,10 @@ export function createTriage(container, ctx) {
                               type="button"
                               class="triage-link-btn"
                               data-open-report-line="${escapeHtml(item.line)}"
-                              title="View 05_REVIEW_REPORT.md in Artifact Workbench"
+                              title="在产物工作台打开 05_REVIEW_REPORT.md"
                             >05_REVIEW_REPORT.md:L${escapeHtml(item.line)}</button>
-                            ${item.location ? `<span>loc: ${escapeHtml(item.location)}</span>` : ""}
-                            <span>role: ${escapeHtml(item.target_role)}</span>
+                            ${item.location ? `<span>位置：${escapeHtml(item.location)}</span>` : ""}
+                            <span>派发角色：${escapeHtml(item.target_role)}</span>
                           </div>
                         </article>
                       `;
@@ -257,7 +296,7 @@ export function createTriage(container, ctx) {
       </div>
     `;
 
-    // Wire events
+    // 绑定交互事件
     container.querySelectorAll("[data-tag-filter]").forEach((btn) => {
       btn.addEventListener("click", () => {
         tagFilter = btn.dataset.tagFilter || "ALL";
@@ -300,7 +339,7 @@ export function createTriage(container, ctx) {
           role: item.target_role,
           prompt: buildItemFixPrompt(item),
           reviewTagId: item.id,
-          title: `Fix ${item.id} [${item.tag}] -> ${item.target_role}`,
+          title: `修复 ${item.id} [${item.tag}] → ${formatRoleDisplay(item.target_role)}`,
         });
       });
     });
@@ -318,7 +357,7 @@ export function createTriage(container, ctx) {
             review_tag_id: item.id,
           });
         } catch (err) {
-          ctx.toast(`Dispatch ${item.id} failed`, "error", err.detail || err.message);
+          ctx.toast(`派发修复 ${item.id} 失败`, "error", err.detail || err.message);
         } finally {
           dispatchingKey = null;
           render();
@@ -342,7 +381,7 @@ export function createTriage(container, ctx) {
             review_tag_id: firstId,
           });
         } catch (err) {
-          ctx.toast(`Batch dispatch [${tag}] failed`, "error", err.detail || err.message);
+          ctx.toast(`批量派发 [${tag}] 失败`, "error", err.detail || err.message);
         } finally {
           dispatchingKey = null;
           render();
