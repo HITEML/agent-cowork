@@ -35,8 +35,16 @@ function Resolve-FullPath {
 function Test-WebServerHealthy {
     param([string]$HealthUrl)
     try {
-        $resp = Invoke-WebRequest -UseBasicParsing -Uri $HealthUrl -TimeoutSec 2 -ErrorAction Stop
-        return ($resp.StatusCode -eq 200)
+        $req = [System.Net.HttpWebRequest]::Create($HealthUrl)
+        $req.Method = 'GET'
+        $req.Timeout = 2000
+        $req.Proxy = $null
+        $resp = [System.Net.HttpWebResponse]$req.GetResponse()
+        try {
+            return ([int]$resp.StatusCode -eq 200)
+        } finally {
+            $resp.Close()
+        }
     } catch {
         return $false
     }
@@ -72,12 +80,39 @@ function Find-ControlPlanePython {
         }
     }
     if ($env:LOCALAPPDATA) {
+        $candidates.Add((Join-Path $env:LOCALAPPDATA 'Programs\Python\Python313\python.exe'))
         $candidates.Add((Join-Path $env:LOCALAPPDATA 'Programs\Python\Python312\python.exe'))
         $candidates.Add((Join-Path $env:LOCALAPPDATA 'Programs\Python\Python311\python.exe'))
+        $candidates.Add((Join-Path $env:LOCALAPPDATA 'anaconda3\python.exe'))
+        $candidates.Add((Join-Path $env:LOCALAPPDATA 'miniconda3\python.exe'))
     }
     if ($env:USERPROFILE) {
         $candidates.Add((Join-Path $env:USERPROFILE 'anaconda3\python.exe'))
         $candidates.Add((Join-Path $env:USERPROFILE 'miniconda3\python.exe'))
+    }
+
+    # 动态遍历本机已就绪固定盘符根目录下的常见 Anaconda / Miniconda / Python 安装目录
+    try {
+        $fixedDrives = [System.IO.DriveInfo]::GetDrives() | Where-Object {
+            $_.DriveType -eq [System.IO.DriveType]::Fixed -and $_.IsReady
+        }
+        $commonSubPaths = @(
+            'anaconda3\python.exe',
+            'miniconda3\python.exe',
+            'ProgramData\anaconda3\python.exe',
+            'ProgramData\miniconda3\python.exe',
+            'Python313\python.exe',
+            'Python312\python.exe',
+            'Python311\python.exe'
+        )
+        foreach ($drv in $fixedDrives) {
+            $root = $drv.RootDirectory.FullName
+            foreach ($sub in $commonSubPaths) {
+                $candidates.Add((Join-Path $root $sub))
+            }
+        }
+    } catch {
+        # 忽略盘符探测异常，继续使用已有候选列表
     }
 
     foreach ($cand in ($candidates | Select-Object -Unique)) {
@@ -91,12 +126,13 @@ function Find-ControlPlanePython {
 
 $BaseUrl = "http://127.0.0.1:$Port/"
 $HealthUrl = "http://127.0.0.1:$Port/api/health"
+$ShouldOpenBrowser = $OpenBrowser.IsPresent -and ($env:COWORK_NO_BROWSER -ne '1')
 
 # 1. 如果控制面已在运行，直接提示并打开浏览器（不报错退出）
 if (Test-WebServerHealthy -HealthUrl $HealthUrl) {
     Write-Host '=== dev-cowork 本地 Web 控制面 ==='
     Write-Host "控制面已在运行：$BaseUrl"
-    if ($OpenBrowser) {
+    if ($ShouldOpenBrowser) {
         Write-Host '正在为您打开浏览器...'
         Start-Process $BaseUrl
     }
@@ -127,21 +163,27 @@ Write-Host "Python   : $PythonBin"
 if ($env:COWORK_PROJECT_PATH) {
     Write-Host "初始项目 : $($env:COWORK_PROJECT_PATH)"
 }
-if ($OpenBrowser) {
+if ($ShouldOpenBrowser) {
     Write-Host '自动打开 : 服务就绪后将自动弹出默认浏览器（最多等待 15 秒）'
 }
 Write-Host '停止方式 : 在此窗口按 Ctrl+C 或直接关闭窗口即可停止服务'
 Write-Host ''
 
 $browserJob = $null
-if ($OpenBrowser) {
+if ($ShouldOpenBrowser) {
     $browserJob = Start-Job -ScriptBlock {
         param([string]$TargetHealthUrl, [string]$TargetBaseUrl)
         $deadline = (Get-Date).AddSeconds(15)
         while ((Get-Date) -lt $deadline) {
             try {
-                $r = Invoke-WebRequest -UseBasicParsing -Uri $TargetHealthUrl -TimeoutSec 1 -ErrorAction Stop
-                if ($r.StatusCode -eq 200) {
+                $req = [System.Net.HttpWebRequest]::Create($TargetHealthUrl)
+                $req.Method = 'GET'
+                $req.Timeout = 1000
+                $req.Proxy = $null
+                $resp = [System.Net.HttpWebResponse]$req.GetResponse()
+                $code = [int]$resp.StatusCode
+                $resp.Close()
+                if ($code -eq 200) {
                     Start-Process $TargetBaseUrl
                     return
                 }
