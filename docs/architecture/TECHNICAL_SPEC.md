@@ -1,12 +1,12 @@
 # Agent Cowork 通用多 Agent 协同平台技术规范
 
-文档编号：AC-SPEC-001｜版本：1.1｜日期：2026-12-05
+文档编号：AC-SPEC-001｜版本：1.2｜日期：2026-12-05
 
-状态：ADR-001～016 全部已批准；本规范为正式架构基线，开发实施仍待逐阶段授权。仓库：https://github.com/HITEML/agent-cowork
+状态：ADR-001～020 全部已批准；本规范为正式架构基线，开发实施仍待逐阶段授权。仓库：https://github.com/HITEML/agent-cowork
 
 ## 0. 适用范围与约束
 
-本规范基于已批准的 Hybrid Leader、DAG、Distributed 以及 ADR-001～016。新增用户明确需求：类似 DaVinci Resolve Fusion 的节点式自定义工作流图形编辑器（Workflow Studio）。本文件是设计与验收规范，不代表功能已实现。本次仅修订并提交两份架构文档；未授权开发实施、执行测试、安装依赖或使用模型额度。源码基线来自此前只读检查，实施前须锁定实际 commit 并复核。
+本规范基于已批准的 Hybrid Leader、DAG、Distributed 以及 ADR-001～020。新增用户明确需求：类似 DaVinci Resolve Fusion 的节点式自定义工作流图形编辑器（Workflow Studio）。本文件是设计与验收规范，不代表功能已实现。本次仅修订并提交两份架构文档；未授权开发实施、执行测试、安装依赖或使用模型额度。源码基线来自此前只读检查，实施前须锁定实际 commit 并复核。
 
 规范关键词：MUST（必须）、SHOULD（建议）、MAY（可选）。凡新增依赖、技术参数、实现次序未获单独批准者均为提案；详细实施须经用户审核。默认严格审核：先计划、后执行；遇到问题或关键决策立即停止受影响任务并请示；持续放行时在明确授权范围内自主决策，超范围或不可逆操作仍需审批。
 
@@ -46,6 +46,16 @@ ADR-014（已批准）：动态可视化优先。Fusion 式节点画布、动态
 ADR-015（已批准）：事件驱动动画与历史回放。持久化事件与运行快照是视觉状态的权威依据；支持断线续读、快照协调和状态一致性。完整时间轴、暂停/快进/定位及历史回放在 PR-018 实现，事件协议在 PR-002 冻结。
 
 ADR-016（已批准）：可视化闭环负反馈与有界迭代。独立审查后支持用户绘制反馈边，返回主 Leader 或用户指定的合法上游节点，配置固定次数、目标驱动、组合或逐轮人工模式。反馈边由外层循环控制器解释，单轮 DAG 仍无环；必须遵守权限、预算、安全上限及质量门禁。
+
+ADR-017（已批准）：串级双闭环控制架构。局部任务/子图内环负责快速纠错，全局外环负责独立双审与目标一致性；一个外环可协调多个串行或并行内环。采用分层、递归、有限的循环实例化，支持任意配置深度的有界嵌套（recursive），不设置架构上的固定两层限制；每次发布必须声明并验证有限深度及累计资源边界，未通过专项验证的配置不得执行。普通单轮 DAG 仍无环。
+
+ADR-018（已批准）：分级验证与人工反馈升级（manual）。优先确定性验证器，按需独立模型审查，局部问题在已授权作用域内修复。所有从子循环向父循环/全局外环的升级必须由用户明确决定；禁止 Leader、Reviewer、自动规则或持续放行模式代为批准升级。系统可以自动发现问题并生成升级申请，但不得自动启动父环返工。原 ADR-016 允许的同环合法反馈路由及已授权执行不受影响。
+
+ADR-019（已批准）：历史版本保留、混合收敛控制与资源监督。采用 verified 版本策略，保留各轮历史及证据，从满足硬门禁且评价条件可比的版本中识别最优候选，不自动选取最后一轮。采用 hybrid 收敛机制，结合确定性指标、独立审查、停滞、振荡及误差死区；所有嵌套循环共享祖先资源限制，预算不得随重新进入循环而重置。
+
+ADR-020（已批准）：双闭环可视化与消融实验。Workflow Studio 显示递归 Loop Group、内外环状态、真实事件驱动的反馈动画、人工升级请求、轮次、历史最佳候选、目标差距与历史回放；使用单闭环定向返工作为主要对照，评估准确率、效率和资源开销。实验目标与默认参数须在基线评审后冻结，不能宣称已有性能提升。
+
+审核选择：nesting=recursive；escalation=manual；version_retention=verified；convergence=hybrid。以上为 v1.2 权威实现方向；此前两层嵌套及自动升级的建议不适用。
 
 ## 3. 现有仓库与迁移原则
 
@@ -234,7 +244,88 @@ LoopDefinition 定义合法反馈区域、入口/审查门禁、反馈边和终�
 
 停止原因独立记录：目标达到、固定次数完成、轮次/资源耗尽、停滞、用户停止、审批阻塞、错误等；仅目标及质量门禁满足并按授权验收才允许成功交付，达到上限但目标未达成不得标为通过。运行中策略修改按冻结语义及审批规则生成受控新版本/修订，不能直接改写历史。
 
-每轮仅重跑反馈目标及受影响依赖，未受影响且通过复用校验的工件可引用；审查/验收需针对新版本重新验证。保留全部轮次、Finding、Attempt、工件血缘及用量，支持用户从已保存的有效检查点创建恢复/修订运行，不覆盖历史、不自动撤销外部副作用。循环控制器必须可恢复、可取消、可审计；并发/嵌套反馈区域的复杂语义如未验证则拒绝发布，不默许无界递归。
+每轮仅重跑反馈目标及受影响依赖，未受影响且通过复用校验的工件可引用；审查/验收需针对新版本重新验证。保留全部轮次、Finding、Attempt、工件血缘及用量，支持用户从已保存的有效检查点创建恢复/修订运行，不覆盖历史、不自动撤销外部副作用。循环控制器必须可恢复、可取消、可审计；支持 ADR-017 定义的递归有界嵌套；未经专项验证的并发、交叉反馈或嵌套语义仍拒绝发布，不默许无界递归。
+
+### 6.2 分层双闭环控制架构（ADR-017～020）
+
+控制结构借鉴串级控制思想，属于离散事件分层反馈系统，不假设固定传递函数或 PID 稳定性。Local Controller 负责局部验收及有限返工；Main Leader 提出全局修订计划，Global Controller 根据独立双审、确定性验收和权限规则判定；Resource Supervisor 对所有层级实施累计预算、并发、调用/时间和安全约束，不直接修改成果；Human Controller 保留升级、重大决策、终止和最终交付权限。
+
+局部循环可包含代码/测试、实验/指标、文稿/引文、LaTeX/编译、硬件设计/ERC/DRC/仿真及其他受控子图。建议验证层级：L0 schema/工件完整性；L1 确定性编译、测试及计算；L2 按需轻量独立审查；L3 按风险更强的独立审查；L4 提交人工升级申请。并非每次执行都必须调用所有层级，必须完成的是冻结契约要求的验证。局部通过仅释放已验收输出，不能替代全局门禁。外环对局部工件整体一致性、科学合理性、需求、验收、跨节点依赖进行独立审查。全局 Reviewer 独立读取同一冻结工件快照，互不可见对方审查输出，不能直接写入被审查工件。
+
+### 6.3 递归有界嵌套语义（recursive）
+
+每个 LoopDefinition 可包含零个或多个子 LoopDefinition；子环可继续嵌套，形成有限作用域树。允许任意配置深度，不是无限递归，也不承诺任意深度均已通过性能验证。发布时声明本次有限 max_depth、各环每次进入的最大修订次数、全局累计轮次/任务/Attempt 或派发上限、时间与资源边界，核对定义引用无递归引用环、作用域归属唯一、父子严格包含、兄弟作用域互不重叠。普通依赖必须无环，环内反馈边只能返回本环定义的合法节点；跨环失败走人工升级申请，不直接用普通边跨作用域形成循环。支持串行和并行兄弟环；交叉/重叠区域、绕过父环的直接回跳及无法证明有限的配置拒绝发布。支持深度和负载的实际验证范围由专项测试确定，超出已验证能力明确拒绝或暂停，不伪装支持。
+
+每次进入子循环生成独立 LoopRun，绑定 parent_iteration_id、scope_path、definition_version 和当前冻结输入；每一轮生成独立 Iteration 和子 DAG。祖先修订使受影响的子环实例进入协调/失效状态，已运行任务依租约、取消及外部副作用规则处理；过期结果不得污染新轮次。未受影响且符合复用条件的历史工件可引用。子环正常通过时向父环提交已验收的输出；失败不能伪装通过。父环必须等待其所需子环输出通过，或按已批准的异常路由处理，不因其他并行分支成功而放行缺失的必需输出。
+
+计数语义：初始轮为 0，max_revisions 表示额外返工次数，每次进入最多执行 max_revisions+1 轮；Retry 是同任务实例的新 Attempt，Revision 是成果修订，Iteration 是新轮次，分别记录且均计入祖先资源。递归执行实例数应按有限树逐层累积，不能将两层公式用于任意深度。对单根循环及其子树的保守轮次数上界可按 W(v)=(1+R_v)*(1+sum W(child)) 递推（假设每轮每个直接子环至多进入一次；多次调用按调用点计入）；另计各轮节点、验证器、Leader、重试和外部调用。PR-002 冻结字段和计数规则；PR-004 证明有限性并校验配置；PR-006/013 验证恢复、并发、深层实例与资源约束。
+
+### 6.4 局部反馈与人工升级（manual）
+
+内环主路径 INITIALIZE → EXECUTING → VALIDATING → EVALUATING → PASSED / REVISION / WAIT_ESCALATION_APPROVAL。REVISION 先核对同环合法反馈目标、剩余次数、资源、权限及安全状态，再新建一轮；本环达到上限、连续停滞、振荡、无法解决的重大缺陷或超出作用域时，停止受影响分支并生成 EscalationRequest。外部副作用结果未知、安全或越权事件进入原有 UNKNOWN/RECONCILING 或审批/阻塞流程，不自动重试。
+
+EscalationRequest 包含 request_id、源 loop_run/iteration、目标父环/祖先、Finding、证据与工件 hash、原因、建议返工节点、预计影响、资源及当前 plan_hash。状态 WAIT_ESCALATION_APPROVAL 持久化，等待可信 UI/API 的人工决策，不占 Worker 槽。用户可以批准升级并选择合法目标、要求在原作用域内按新授权修正、拒绝并阻塞/结束该分支、停止整个运行。批准必须绑定请求及冻结计划版本，若影响范围/预算/权限/证据发生实质变化须重新审批。所有跨层升级都要求独立人工确认，包括持续放行模式；规则、Main Leader、Reviewer 不能代批。人工批准后由控制面原子消费申请、协调受影响任务并创建唯一目标修订实例；重复点击、事件重放或重启不得创建重复轮次。无关并行分支是否继续须遵守原批准策略及共享资源，不得越权推进依赖该申请的节点。
+
+### 6.5 数据契约与递归配置示例
+
+复用并扩展 LoopDefinition、LoopRun、Iteration、FeedbackEdge、FeedbackRouter、TerminationPolicy、ConvergenceMonitor、ArtifactLineage；新增/细化 EvaluationResult、EscalationRequest、ConvergenceState 与祖先 ResourceReservation 关联。LoopRun/Iteration 使用稳定 scope_path（父迭代路径与调用点）、parent_iteration_id、局部轮次与状态版本；TaskInstance 由 run_id、scope/iteration_path、node_id 唯一标识，Attempt 由 task_id/attempt_number 标识，旧单闭环映射为根作用域。各层的工件、评估、审批、事件、用量必须绑定具体实例，不能以 node_id 单独覆盖历史。
+
+以下是拟议协议片段，字段名、默认值和 schema_version 在 PR-002 冻结；本例不是可执行完整工作流或生产默认值：
+
+```yaml
+control:
+  architecture: hierarchical_dual_loop
+  nesting: recursive
+  max_depth: 3                    # 仅示例，发布时必须有限
+  escalation: manual
+  version_retention: verified
+  convergence: hybrid
+  supervisor:
+    max_active_agents: 3           # 建议值，待基线验证
+    approval_mode: strict
+    global_limits_ref: approved_run_limits
+  outer_loop:
+    id: global_review
+    controller: main_leader
+    max_revisions: 5               # 建议值
+    termination:
+      mode: goal_or_limit
+      goal_ref: global_acceptance
+      on_limit: stop_unmet
+    children:
+      - id: experiment_loop
+        scope: experiment_subgraph
+        max_revisions: 4
+        validation: deterministic_first
+        escalation: manual
+        children:
+          - id: implementation_loop
+            scope: implementation_subgraph
+            max_revisions: 2
+            validation: deterministic_first
+            escalation: manual
+      - id: writing_loop
+        scope: manuscript_subgraph
+        max_revisions: 4
+        validation: hybrid
+        escalation: manual
+```
+
+完整定义仍须提供合法节点及端口、作用域树、反馈目标、终止表达式、用户批准的累计资源限制、审批及未知用量策略。示例中的深度、返工次数和并发量不是强制默认值。
+
+### 6.6 评价、收敛与最佳版本（verified + hybrid）
+
+硬门禁与软目标分离。所有必需硬门禁 G=AND(g_i) 通过才有交付资格；软目标可由独立指标阈值/AND/OR 表达式或归一化加权 J=sum(w_i*q_i) 评价，权重、评价协议和目标需预先批准。验收必须同时满足硬约束、目标及用户授权；高评分不能抵消数据泄漏、安全、测试或事实错误。确定性验证优先，独立模型审查补足无法程序化的维度；模型评分记录 rubric、模型/版本、证据与不确定性，不替代确定性证据。最终评测使用与内部反馈隔离的外部验收依据，避免针对审查模型偏好过度优化。
+
+保存全部历史、工件血缘及评价证据。verified 策略仅在同一冻结目标、rubric、验证协议、可比输入与必要硬门禁成立的候选集合中选择最优版本；评价标准改变须分组或重新验证，不能直接比较分数。若没有合格候选，明确无可交付最优版本；历史最佳尚未达标只能作为候选。恢复历史版本创建新的受控运行，不覆盖历史或自动撤销外部副作用。
+
+hybrid 收敛：在可比评价序列中用 Delta J=J_k-J_(k-1) 判断改善，连续 p 轮绝对变化不大于 epsilon 可判为停滞；p、epsilon 应按指标测量波动及任务特性批准，不用全局固定阈值。使用 Finding 指纹、内容 hash、修改位置/方向、指标走势及审查冲突检测重复/振荡；发现退化保留较优版本，发现振荡或停滞停止对应环并提出人工升级/仲裁申请。误差死区仅适用于不影响硬门禁和目标的微小差异，不屏蔽安全、科学或事实缺陷。终止原因分别记录目标达成、固定次数完成、上限耗尽、停滞、振荡、用户停止、审批阻塞与错误；未达标不得标为成功。
+
+### 6.7 资源监督及定向返工
+
+所有层级资源从全局预算分配，派发前原子预留并检查所有祖先额度；同一消耗按实际 Attempt 记录一次并向祖先聚合，不重复计入全局账单。跨轮次、重新进入及失败恢复均不重置累计费用、Token、时间和调用上限。并发兄弟环共同受限，保留必要的全局审查/验收资源。实际外部 CLI 用量未知时采用经批准的估算、次数/时间限制与保守策略，不承诺实时精确硬截断；超限停止新任务并报告。用户停止立即禁止相关范围新派发，已运行进程按既有取消与协调规则处理。权限、安全、资源硬门禁及用户停止均不得被优化目标覆盖。
+
+定向返工集合由直接变化节点及受影响后继确定，结合输入工件 hash、依赖契约、权限、模型/验证策略、环境及版本血缘校验。未受影响工件仅在复用条件成立时引用，受影响下游必须重新计算或验证；跨层祖先审批与审查证据不得无条件复用。科研实验只在验证集或预定义评价协议内优化 CRPS、IS、PICP、PINAW 等指标，不能反复使用最终测试集作为反馈来源。
 
 ## 7. Hybrid Leader 与审批
 
@@ -254,7 +345,7 @@ Agent Registry 分离 role、agent_profile、model_id、transport、worker_id、
 
 ## 9. 持久化、事件与工件
 
-建议表：projects、workflow_definitions、workflow_runs、tasks、task_dependencies、attempts、leases、agents、workers、artifacts、artifact_links、approvals、events、outbox、usage_records、review_findings、resource_reservations。使用外键、唯一键、状态版本号、UTC 时间；Task 唯一键为 run_id/node_id（实例化子节点需稳定 scope）；Attempt 唯一键为 task_id/attempt_number。事件与状态同事务提交；SSE 以事件序号续读，保留期限内可重放；超过保留期提供快照+游标，不假装历史完整。
+建议表：projects、workflow_definitions、workflow_runs、tasks、task_dependencies、attempts、leases、agents、workers、artifacts、artifact_links、approvals、events、outbox、usage_records、review_findings、resource_reservations。使用外键、唯一键、状态版本号、UTC 时间；Task 唯一键为 run_id/scope_path/iteration_path/node_id（旧单环映射至根作用域）；新增 loop_definitions、loop_runs、iterations、escalation_requests、evaluation_results、convergence_states 或等价持久化结构，具体 schema 待 PR-002/003 冻结；Attempt 唯一键为 task_id/attempt_number。事件与状态同事务提交；SSE 以事件序号续读，保留期限内可重放；超过保留期提供快照+游标，不假装历史完整。
 
 SQLite WAL 由单控制面本机访问，短事务、锁冲突退避、备份恢复测试；远程 Worker 不直连 SQLite。迁移 PostgreSQL 前须通过双后端契约测试。定期备份状态库与对应工件 manifest，不自动删除用户原始文件。
 
@@ -267,6 +358,12 @@ Artifact 是不可变内容版本：artifact_id、media_type、schema_ref、sha2
 事件信封包含全局或运行内稳定递增序号（具体选型 PR-002 冻结）、event_id、schema_version、UTC 时间、project_id、run_id、task_id/attempt_id（如适用）、node_id/edge_id、iteration_id、类型及结构化 payload。候选类型包括 task.queued/started/completed/failed/cancelled、approval.requested/resolved、artifact.transfer_started/progress/transferred/failed、feedback.triggered、iteration.started/completed、loop.stopped；名称和必填字段由契约测试冻结。实际状态与事件同事务记录，日志/传输进度标注来源与可用性，不能以模型自述替代验收。
 
 前端基于权威快照与已确认事件更新节点、连线及循环状态。SSE 按游标恢复，重复事件去重、乱序/缺口检测并重新协调；连接失效时标记状态陈旧、暂停未经确认的活动动画。历史回放使用冻结工作流版本、持久化事件和检查点重建，不执行外部命令；保留期不足时明确缺失，不能补造历史。回放支持暂停、快进、跳转到事件或轮次，展示当时的工件版本、审查与终止理由；回放与实时连接独立。
+
+### 9.2 双闭环事件及 Workflow Studio（ADR-020）
+
+事件须含稳定循环实例、父迭代、作用域路径及节点/工件引用。候选事件：inner_loop.entered、inner_loop.feedback_triggered、inner_loop.passed、inner_loop.escalation_requested、escalation.approved/rejected、inner_loop.escalated（仅人工批准且实际升级之后）、outer_loop.feedback_triggered、artifact.reused、convergence.stalled、convergence.oscillation_detected、budget.exhausted、loop.terminated。具体命名、去重键、状态映射在 PR-002 冻结。深层循环按同样的层级事件语义处理，不用固定 inner/outer 两层字段限制深度。
+
+画布采用可递归折叠 Loop Group、层级路径/面包屑、每层循环 Inspector（合法目标、次数、目标、终止条件、资源上限、人工升级策略、最佳版本），显示当前轮次/累计轮次、实际 Worker、反馈方向、复用、待人工升级及停止原因。内环蓝色反馈、外环红色反馈可作为默认视觉建议；深层以层级标识/文本区分，不单靠颜色。升级申请与已批准升级视觉严格区别。动画仅依据确认事件，断线、未知状态、历史回放遵守 ADR-015；回放可定位任意已保存作用域及轮次，绝不触发真实执行。PR-008 保留事件接口及明确标注的配置/模拟视图；PR-013 实现真实递归循环及人工升级交互，PR-018 完善历史回放及收敛曲线。
 
 ## 10. 分布式 Worker
 
@@ -302,11 +399,19 @@ Artifact 是不可变内容版本：artifact_id、media_type、schema_ref、sha2
 
 新增验收：AC-VIS-01 真实 Mock Worker 事件驱动节点及连线动画，暂停/失败/取消/失联时不误显运行；AC-VIS-02 重复、乱序、断线恢复后状态与权威快照一致；AC-VIS-03 历史回放可定位轮次且不启动任务；AC-LOOP-01 图形选择返回 Leader/其他合法上游节点；AC-LOOP-02 固定次数、目标先达成、次数耗尽、预算/时间/停滞/人工停止；AC-LOOP-03 目标未达成不得成功交付；AC-LOOP-04 受影响子图重跑、未受影响工件复用及版本恢复；AC-LOOP-05 反馈事件重复或控制面重启不重复创建轮次；AC-OSS-01 第三方准入记录、许可证和传递依赖审查，核心自研边界可复核。
 
+### 15.1 双闭环专项验收及消融实验
+
+AC-DLC-01：单根外环、多独立串行/并行内环以及超过两层的有界递归执行；02：拒绝交叉/重叠、普通边成环、无界或超已验证能力配置；03：局部通过才释放必要输出；04：所有跨层升级停在人工审批，持续放行也不能代批；05：用户指定合法返回目标；06：各层初始轮/返工/Retry 计数准确；07：达标按策略停止；08：未达标耗尽上限不得成功；09：保留可比且通过硬门禁的最优候选；10：停滞/振荡/审查冲突识别及人工升级；11：工件复用与跨层一致性；12：重启、重复审批、过期结果不产生重复轮次或污染；13：深层及并行循环共享祖先累计上限；14：Leader 权限不可绕过；15：真实层级事件与反馈/审批动画一致；16：回放无执行副作用；17：旧单闭环保持兼容；18：可重复的双闭环对照实验。
+
+对照组 A 无反馈、B v1.1 单闭环含定向返工、C 双闭环含定向返工、D 双闭环+收敛与主动资源优化。统一模型版本、输入、工具、权限、硬安全限制、总预算和外部验收；各组遵循批准的人工决策政策，记录人工升级次数、等待时间及人为决策差异，不能以自动升级替代 manual。主要对照 B/C，避免夸大相对单闭环的收益；记录最终验收通过率、缺陷遗漏率、每验收成果 Token/费用、墙钟完成时间、全局返工及人工干预次数。代表性任务重复、报告配对差异及置信区间，区分 Mock、实际与未测。
+
+建议实验任务集为工程 20、科研 10、论文 10、文书 10，共 50 项；建议相对 B 的目标为验收率提高 5 个百分点、单位验收成果 Token 降低 15%、全局返工降低 25%、缺陷遗漏率不增加、耗时不显著恶化、验收测试中无安全权限回归。上述数量与目标为研发建议，需在 PR-001 基线及具体实验授权阶段确认，并非实测收益或已冻结发布指标。若质量与成本无法同时改善，报告 Pareto 权衡，不放宽验收标准、不隐瞒失败或成本。
+
 ## 16. 架构审核结论与待实施授权
 
 ADR-011（已批准）：前端编辑器候选栈（React/TypeScript/React Flow/Vite）与独立静态构建策略；具体依赖版本及构建兼容性仍需技术验证，实施须单独授权。
 
-ADR-012（已批准）：执行语义与布局分离、不可变发布版本，以及最小 GUI 纵向切片提前至内核验收阶段。其他示例参数和初期测试阈值须基线后确认。ADR-001～016 全部已批准（含 ADR-013 自主研发与开源合规、ADR-014 动态可视化、ADR-015 事件驱动动画与回放、ADR-016 闭环负反馈）。本次仅授权将本规范及配套开发任务书更新至 1.1 并提交至 main 分支；PR-001 及后续开发实施、安装依赖、运行测试、其他 Git 写入及真实模型支出均未授权。
+ADR-012（已批准）：执行语义与布局分离、不可变发布版本，以及最小 GUI 纵向切片提前至内核验收阶段。其他示例参数和初期测试阈值须基线后确认。ADR-001～016 全部已批准（含 ADR-013 自主研发与开源合规、ADR-014 动态可视化、ADR-015 事件驱动动画与回放、ADR-016 闭环负反馈）。ADR-017～020 及 recursive/manual/verified/hybrid 四项详细实现方向已批准，ADR-001～020 全部通过审核。本次仅授权将本规范及配套开发任务书更新至 1.2 并提交至 main 分支；PR-001 及后续开发实施、安装依赖、运行测试、其他 Git 写入及真实模型支出均未授权。
 
 ## 参考资料
 
