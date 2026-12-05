@@ -654,7 +654,13 @@ a {
   gap: 8px;
 }
 
-/* ---------- Compact Quota Pill & Settings Popover ---------- */
+/* ---------- Compact Quota Pill, One-Click Refresh & Settings Popover ---------- */
+.quota-bar-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .quota-pill-btn {
   display: inline-flex;
   align-items: center;
@@ -669,8 +675,13 @@ a {
 }
 
 .quota-pill-btn:hover {
-  border-color: var(--border-strong);
+  border-color: var(--accent-primary);
   background: var(--bg-hover);
+}
+
+.quota-refresh-btn {
+  border-radius: var(--radius-pill);
+  padding: 4px 10px;
 }
 
 .quota-mini-item {
@@ -682,10 +693,176 @@ a {
   white-space: nowrap;
 }
 
+.quota-mini-danger {
+  color: var(--status-failed);
+  font-weight: 600;
+}
+
 .quota-dot-ok { color: var(--status-passed); }
 .quota-dot-warn { color: var(--status-warning); }
 .quota-dot-danger { color: var(--status-failed); }
 .quota-dot-unknown { color: var(--status-idle); }
+
+/* ---------- Dedicated Quota & Routing Query Modal ---------- */
+.quota-modal-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.quota-modal-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.quota-detail-card {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 12px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.quota-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.quota-detail-title {
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.quota-metric-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.quota-metric-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.quota-val-danger {
+  color: var(--status-failed);
+  font-weight: 700;
+}
+
+.quota-bar-track-lg {
+  height: 7px;
+}
+
+.quota-metric-reset {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.quota-modal-section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.quota-section-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  letter-spacing: 0.02em;
+}
+
+.quota-routing-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.quota-routing-item {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.quota-routing-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.quota-routing-badges {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.quota-routing-reason {
+  font-size: 11px;
+  color: var(--text-muted);
+  word-break: break-word;
+}
+
+.quota-cli-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.quota-raw-details {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  overflow: hidden;
+}
+
+.quota-raw-details > summary {
+  cursor: pointer;
+  padding: 8px 11px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  user-select: none;
+}
+
+.quota-raw-details > summary:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.quota-raw-details .prompt-preview-pre {
+  border: none;
+  border-top: 1px solid var(--border-subtle);
+  border-radius: 0;
+  max-height: 220px;
+}
+
+@media (max-width: 720px) {
+  .quota-modal-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 
 .settings-anchor {
   position: relative;

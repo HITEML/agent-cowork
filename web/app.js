@@ -451,22 +451,27 @@ const actions = {
     }
   },
 
-  async refreshQuota(refresh = true) {
+  async refreshQuota(refresh = true, { silent = false } = {}) {
+    if (store.refreshingQuota) return store.quota;
     store.refreshingQuota = true;
     topbarComp.render();
     try {
       const q = await api.getQuota(refresh);
       store.quota = q;
       store.routing = q.routing || store.routing;
-      if (refresh) {
+      if (refresh && !silent) {
         toast(
           q.available ? "额度已实时刷新" : "暂无法获取额度",
           q.available ? "success" : "warning",
           q.error || (q.checked_at ? `更新时间：${q.checked_at}` : "")
         );
       }
+      return q;
     } catch (err) {
-      toast("额度刷新失败", "error", err.detail || err.message);
+      if (!silent) {
+        toast("额度刷新失败", "error", err.detail || err.message);
+      }
+      return null;
     } finally {
       store.refreshingQuota = false;
       topbarComp.render();
@@ -886,6 +891,9 @@ async function bootstrap() {
 
   await loadProjectScopedData({ notifyWorkbench: true });
   globalSse.start();
+
+  // 页面首次加载异步自动查询一次额度（agy usage 为纯账号元数据查询，零 LLM Token 消耗）
+  void actions.refreshQuota(true, { silent: true });
 }
 
 window.addEventListener("beforeunload", () => {

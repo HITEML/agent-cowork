@@ -44,6 +44,7 @@ TERMINAL_JOB_STATUSES = frozenset({"completed", "failed", "cancelled"})
 
 _ISO_TS_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z")
 _PCT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*%")
+_DISABLED_RE = re.compile(r"\bdisabled\b", re.IGNORECASE)
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _ROLE_PREFIX_RE = re.compile(r"^(\[[a-zA-Z0-9_-]+\]\s+)(.*)$")
 _THREAD_ID_RE = re.compile(
@@ -231,8 +232,10 @@ def _empty_pool() -> dict[str, Any]:
     return {
         "5h_pct": None,
         "5h_reset": None,
+        "5h_disabled": False,
         "weekly_pct": None,
         "weekly_reset": None,
+        "weekly_disabled": False,
     }
 
 
@@ -284,18 +287,29 @@ def parse_agy_usage(text: str) -> dict[str, Any]:
             continue
 
         pct = _parse_pct(line)
-        if pct is None:
+        is_disabled = pct is None and bool(_DISABLED_RE.search(line))
+        if pct is None and not is_disabled:
             continue
 
         ts_match = _ISO_TS_RE.search(line)
         reset_ts = ts_match.group(0) if ts_match else None
 
         if any(tok in lower for tok in ("five hour", "five-hour", "5h", "5-hour", "5 hour")):
-            pool["5h_pct"] = pct
+            if is_disabled:
+                pool["5h_pct"] = 0
+                pool["5h_disabled"] = True
+            else:
+                pool["5h_pct"] = pct
+                pool["5h_disabled"] = False
             pool["5h_reset"] = reset_ts
             parsed_any = True
         elif "weekly" in lower or "week" in lower:
-            pool["weekly_pct"] = pct
+            if is_disabled:
+                pool["weekly_pct"] = 0
+                pool["weekly_disabled"] = True
+            else:
+                pool["weekly_pct"] = pct
+                pool["weekly_disabled"] = False
             pool["weekly_reset"] = reset_ts
             parsed_any = True
 
@@ -362,6 +376,8 @@ def check_agy_usage(
 def _pool_has_quota(pool: dict[str, Any] | None) -> bool:
     if not isinstance(pool, dict):
         return False
+    if pool.get("5h_disabled") or pool.get("weekly_disabled"):
+        return False
     p5 = pool.get("5h_pct")
     pw = pool.get("weekly_pct")
     return (
@@ -370,6 +386,14 @@ def _pool_has_quota(pool: dict[str, Any] | None) -> bool:
         and p5 > 0
         and pw > 0
     )
+
+
+def _format_pool_pct(pct: Any, disabled: bool) -> str:
+    if disabled:
+        return "0% (disabled)"
+    if pct is None:
+        return "unknown"
+    return f"{pct}%"
 
 
 def resolve_claude_transport(
@@ -385,10 +409,10 @@ def resolve_claude_transport(
     - `agy`: strictly use `antigravity-exec` (`claude-opus-5-5-high`).
     - `claude-review`: strictly use `claude-review`.
     - `auto`:
-      1. If `claude_gpt` has `5h_pct > 0` and `weekly_pct > 0`:
+      1. If `claude_gpt` has `5h_pct > 0`, `weekly_pct > 0`, and neither window is disabled:
          -> `antigravity-exec` (`claude-opus-5-5-high`).
       2. Else if `role == "operator_frontend"` and `allow_neon_fallback` is True
-         and `gemini` pool has `5h_pct > 0` and `weekly_pct > 0`:
+         and `gemini` pool has `5h_pct > 0`, `weekly_pct > 0`, and neither window is disabled:
          -> `antigravity-exec` (`gemini-4-neon-high`).
       3. Else:
          -> `claude-review` with explicit fallback reason.
@@ -406,8 +430,13 @@ def resolve_claude_transport(
 
     c5 = claude_pool.get("5h_pct") if isinstance(claude_pool, dict) else None
     cw = claude_pool.get("weekly_pct") if isinstance(claude_pool, dict) else None
+    c5_disabled = bool(claude_pool.get("5h_disabled")) if isinstance(claude_pool, dict) else False
+    cw_disabled = bool(claude_pool.get("weekly_disabled")) if isinstance(claude_pool, dict) else False
     g5 = gemini_pool.get("5h_pct") if isinstance(gemini_pool, dict) else None
     gw = gemini_pool.get("weekly_pct") if isinstance(gemini_pool, dict) else None
+
+    c5_label = _format_pool_pct(c5, c5_disabled)
+    cw_label = _format_pool_pct(cw, cw_disabled)
 
     if normalized == "agy":
         return {
@@ -417,7 +446,7 @@ def resolve_claude_transport(
             "fallback_used": False,
             "quota_ok": claude_ok,
             "reason": (
-                f"Forced by claude_transport='agy' (claude_gpt 5h={c5}%, weekly={cw}%)"
+                f"Forced by claude_transport='agy' (claude_gpt 5h={c5_label}, weekly={cw_label})"
             ),
         }
 
@@ -445,6 +474,7 @@ def resolve_claude_transport(
         }
 
     if role == "operator_frontend" and allow_neon_fallback and gemini_ok:
+        state_desc = "disabled" if (c5_disabled or cw_disabled) else "exhausted/unavailable"
         return {
             "mode": "auto",
             "transport": "antigravity-exec",
@@ -452,13 +482,17 @@ def resolve_claude_transport(
             "fallback_used": True,
             "quota_ok": True,
             "reason": (
-                f"Antigravity claude_gpt quota exhausted/unavailable (5h={c5}%, weekly={cw}%); "
+                f"Antigravity claude_gpt quota {state_desc} (5h={c5_label}, weekly={cw_label}); "
                 f"falling back to {GEMINI_NEON_MODEL} for operator_frontend "
                 f"(gemini 5h={g5}%, weekly={gw}%)"
             ),
         }
 
-    if c5 == 0:
+    if c5_disabled:
+        detail = f"claude_gpt 5h quota window disabled (0%, reset={claude_pool.get('5h_reset')})"
+    elif cw_disabled:
+        detail = f"claude_gpt weekly quota window disabled (0%, reset={claude_pool.get('weekly_reset')})"
+    elif c5 == 0:
         detail = f"claude_gpt 5h quota exhausted (0%, reset={claude_pool.get('5h_reset')})"
     elif cw == 0:
         detail = f"claude_gpt weekly quota exhausted (0%, reset={claude_pool.get('weekly_reset')})"

@@ -150,6 +150,14 @@ class ControlPlaneContext:
             self.event_bus.publish("project_changed", payload)
         return payload
 
+    def _build_cli_status(self) -> dict[str, dict[str, Any]]:
+        bins = self._binaries_detector() or {}
+        return {
+            "codex": {"name": "Codex CLI", "available": bool(bins.get("codex"))},
+            "agy": {"name": "Antigravity agy", "available": bool(bins.get("agy"))},
+            "claude": {"name": "Claude CLI", "available": bool(bins.get("claude"))},
+        }
+
     def get_quota(self, *, refresh: bool = False) -> dict[str, Any]:
         if refresh:
             fresh = self._usage_checker()
@@ -165,6 +173,7 @@ class ControlPlaneContext:
             **snapshot,
             "cached": cached and not refresh,
             "routing": self.compute_routing(state, usage=snapshot),
+            "cli_status": self._build_cli_status(),
         }
         if refresh:
             self.event_bus.publish("quota_updated", result)

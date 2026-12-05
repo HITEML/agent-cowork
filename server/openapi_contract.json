@@ -1010,19 +1010,38 @@
           }
         ]
       },
+      "CliToolStatus": {
+        "type": "object",
+        "required": ["name", "available"],
+        "properties": {
+          "name": { "type": "string" },
+          "available": { "type": "boolean" }
+        }
+      },
+      "CliStatusMap": {
+        "type": "object",
+        "required": ["codex", "agy", "claude"],
+        "properties": {
+          "codex": { "$ref": "#/components/schemas/CliToolStatus" },
+          "agy": { "$ref": "#/components/schemas/CliToolStatus" },
+          "claude": { "$ref": "#/components/schemas/CliToolStatus" }
+        }
+      },
       "QuotaPool": {
         "type": "object",
-        "required": ["5h_pct", "5h_reset", "weekly_pct", "weekly_reset"],
+        "required": ["5h_pct", "5h_reset", "5h_disabled", "weekly_pct", "weekly_reset", "weekly_disabled"],
         "properties": {
           "5h_pct": { "type": ["number", "null"] },
           "5h_reset": { "type": ["string", "null"], "format": "date-time" },
+          "5h_disabled": { "type": "boolean" },
           "weekly_pct": { "type": ["number", "null"] },
-          "weekly_reset": { "type": ["string", "null"], "format": "date-time" }
+          "weekly_reset": { "type": ["string", "null"], "format": "date-time" },
+          "weekly_disabled": { "type": "boolean" }
         }
       },
       "QuotaResponse": {
         "type": "object",
-        "required": ["available", "checked_at", "cached", "gemini", "claude_gpt", "raw", "error", "routing"],
+        "required": ["available", "checked_at", "cached", "gemini", "claude_gpt", "raw", "error", "routing", "cli_status"],
         "properties": {
           "available": { "type": "boolean" },
           "checked_at": { "type": ["string", "null"], "format": "date-time" },
@@ -1031,7 +1050,8 @@
           "claude_gpt": { "$ref": "#/components/schemas/QuotaPool" },
           "raw": { "type": "string" },
           "error": { "type": ["string", "null"] },
-          "routing": { "$ref": "#/components/schemas/RoutingMap" }
+          "routing": { "$ref": "#/components/schemas/RoutingMap" },
+          "cli_status": { "$ref": "#/components/schemas/CliStatusMap" }
         }
       },
       "ArtifactMeta": {

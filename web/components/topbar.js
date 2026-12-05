@@ -23,7 +23,8 @@ export function getDatalistIdForRole(role) {
   return found ? found.listId : "datalist-all-models";
 }
 
-function quotaBarClass(pct) {
+function quotaBarClass(pct, disabled = false) {
+  if (disabled) return "danger";
   if (pct === null || pct === undefined || Number.isNaN(Number(pct))) return "unknown";
   const val = Number(pct);
   if (val <= 10) return "danger";
@@ -31,7 +32,8 @@ function quotaBarClass(pct) {
   return "";
 }
 
-function quotaDotClass(pct) {
+function quotaDotClass(pct, disabled = false) {
+  if (disabled) return "quota-dot-danger";
   if (pct === null || pct === undefined || Number.isNaN(Number(pct))) return "quota-dot-unknown";
   const val = Number(pct);
   if (val <= 10) return "quota-dot-danger";
@@ -39,14 +41,290 @@ function quotaDotClass(pct) {
   return "quota-dot-ok";
 }
 
-function formatPct(pct) {
+function formatPct(pct, disabled = false) {
+  if (disabled) return "0% (停用)";
   if (pct === null || pct === undefined || Number.isNaN(Number(pct))) return "--";
   return `${Math.round(Number(pct))}%`;
+}
+
+function formatLocalDateTime(iso) {
+  if (!iso) return "未知";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
 function formatResetShort(iso) {
   if (!iso) return "重置时间未知";
   return `重置：${formatRelativeTime(iso)}`;
+}
+
+function formatResetFull(iso) {
+  if (!iso) return "重置时间未知";
+  return `${formatLocalDateTime(iso)}（${formatRelativeTime(iso)}）`;
+}
+
+function isWindowDanger(pool, prefix) {
+  if (!pool) return false;
+  if (pool[`${prefix}_disabled`]) return true;
+  const val = pool[`${prefix}_pct`];
+  return val !== null && val !== undefined && !Number.isNaN(Number(val)) && Number(val) <= 0;
+}
+
+function buildQuotaTooltip(gemini, claudeGpt, quota) {
+  const g5 = formatPct(gemini && gemini["5h_pct"], Boolean(gemini && gemini["5h_disabled"]));
+  const gw = formatPct(gemini && gemini["weekly_pct"], Boolean(gemini && gemini["weekly_disabled"]));
+  const c5 = formatPct(claudeGpt && claudeGpt["5h_pct"], Boolean(claudeGpt && claudeGpt["5h_disabled"]));
+  const cw = formatPct(claudeGpt && claudeGpt["weekly_pct"], Boolean(claudeGpt && claudeGpt["weekly_disabled"]));
+  const checked = quota && quota.checked_at ? ` · 更新于 ${formatRelativeTime(quota.checked_at)}` : "";
+  return `Gemini：5h ${g5} / 本周 ${gw}｜Claude & GPT：5h ${c5} / 本周 ${cw}${checked}\n点击打开「额度与通道查询」详情弹窗`;
+}
+
+const CONTROLLED_ROLES = [
+  { key: "designer", label: "Designer 架构规划" },
+  { key: "operator_frontend", label: "Operator 前端编码" },
+  { key: "reviewer_claude", label: "Reviewer 审稿 (Claude)" },
+];
+
+let activeQuotaModalRerender = null;
+
+export function openQuotaModal(ctx) {
+  let rawDetailsOpen = false;
+
+  function renderPoolCard(title, pool) {
+    const p5 = pool ? pool["5h_pct"] : null;
+    const p5Disabled = Boolean(pool && pool["5h_disabled"]);
+    const p5Reset = pool ? pool["5h_reset"] : null;
+    const pw = pool ? pool["weekly_pct"] : null;
+    const pwDisabled = Boolean(pool && pool["weekly_disabled"]);
+    const pwReset = pool ? pool["weekly_reset"] : null;
+
+    let badgeClass = "pill-muted";
+    let badgeText = "未查询";
+    if (p5Disabled) {
+      badgeClass = "pill-failed";
+      badgeText = "5h 窗口已停用";
+    } else if (pwDisabled) {
+      badgeClass = "pill-failed";
+      badgeText = "本周窗口已停用";
+    } else if (
+      (p5 !== null && p5 !== undefined && Number(p5) <= 0) ||
+      (pw !== null && pw !== undefined && Number(pw) <= 0)
+    ) {
+      badgeClass = "pill-failed";
+      badgeText = "配额已耗尽";
+    } else if (p5 !== null && p5 !== undefined && pw !== null && pw !== undefined) {
+      if (Number(p5) <= 30 || Number(pw) <= 30) {
+        badgeClass = "pill-warning";
+        badgeText = "余量偏低";
+      } else {
+        badgeClass = "pill-passed";
+        badgeText = "配额充足";
+      }
+    }
+
+    const p5Width = p5Disabled || p5 == null ? 0 : Math.max(0, Math.min(100, Number(p5)));
+    const pwWidth = pwDisabled || pw == null ? 0 : Math.max(0, Math.min(100, Number(pw)));
+
+    return `
+      <div class="quota-detail-card">
+        <div class="quota-detail-head">
+          <strong class="quota-detail-title">${escapeHtml(title)}</strong>
+          <span class="pill ${badgeClass}">${escapeHtml(badgeText)}</span>
+        </div>
+
+        <div class="quota-metric-row">
+          <div class="quota-metric-head">
+            <span>5 小时窗口剩余</span>
+            <span class="mono ${p5Disabled || (p5 !== null && p5 !== undefined && Number(p5) <= 0) ? "quota-val-danger" : ""}">
+              ${escapeHtml(formatPct(p5, p5Disabled))}
+            </span>
+          </div>
+          <div class="quota-bar-track quota-bar-track-lg">
+            <div class="quota-bar-fill ${quotaBarClass(p5, p5Disabled)}" style="width:${p5Width}%"></div>
+          </div>
+          <div class="quota-metric-reset">重置时间：${escapeHtml(formatResetFull(p5Reset))}</div>
+        </div>
+
+        <div class="quota-metric-row">
+          <div class="quota-metric-head">
+            <span>本周窗口剩余</span>
+            <span class="mono ${pwDisabled || (pw !== null && pw !== undefined && Number(pw) <= 0) ? "quota-val-danger" : ""}">
+              ${escapeHtml(formatPct(pw, pwDisabled))}
+            </span>
+          </div>
+          <div class="quota-bar-track quota-bar-track-lg">
+            <div class="quota-bar-fill ${quotaBarClass(pw, pwDisabled)}" style="width:${pwWidth}%"></div>
+          </div>
+          <div class="quota-metric-reset">重置时间：${escapeHtml(formatResetFull(pwReset))}</div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderModal() {
+    const s = ctx.getState();
+    const quota = s.quota || null;
+    const gemini = quota && quota.gemini ? quota.gemini : null;
+    const claudeGpt = quota && quota.claude_gpt ? quota.claude_gpt : null;
+    const routing = (quota && quota.routing) || s.routing || null;
+    const healthBins = (s.health && s.health.binaries) || {};
+    const cliStatus = (quota && quota.cli_status) || {
+      codex: { name: "Codex CLI", available: Boolean(healthBins.codex) },
+      agy: { name: "Antigravity agy", available: Boolean(healthBins.agy) },
+      claude: { name: "Claude CLI", available: Boolean(healthBins.claude) },
+    };
+
+    const checkedText =
+      quota && quota.checked_at
+        ? `${formatLocalDateTime(quota.checked_at)}（${formatRelativeTime(quota.checked_at)}）`
+        : "尚未查询";
+    const statusPill = s.refreshingQuota
+      ? '<span class="pill pill-running"><span class="spin">&#9696;</span> 正在查询 agy usage...</span>'
+      : quota && quota.available
+        ? `<span class="pill ${quota.cached ? "pill-info" : "pill-passed"}">${quota.cached ? "缓存快照" : "实时快照"}</span>`
+        : '<span class="pill pill-warning">暂无可用配额数据</span>';
+
+    const html = `
+      <div class="modal-dialog modal-wide" id="quota-detail-modal" role="document">
+        <div class="modal-header">
+          <h3 class="modal-title">&#128202; 额度与通道查询</h3>
+          <button type="button" class="btn btn-ghost btn-xs" data-action="close-modal" aria-label="关闭弹窗">&#10005;</button>
+        </div>
+        <div class="modal-body">
+          <div class="quota-modal-meta">
+            <span class="quota-meta-time">最近检查：<span class="mono">${escapeHtml(checkedText)}</span></span>
+            ${statusPill}
+          </div>
+
+          ${
+            quota && quota.error
+              ? `<div class="editor-banner warn"><span>诊断提示：${escapeHtml(quota.error)}</span></div>`
+              : ""
+          }
+
+          <div class="quota-modal-grid">
+            ${renderPoolCard("Gemini 模型池", gemini)}
+            ${renderPoolCard("Claude & GPT 模型池", claudeGpt)}
+          </div>
+
+          <div class="quota-modal-section">
+            <div class="quota-section-title">受控角色实时生效路由与回退原因（3 个角色）</div>
+            <div class="quota-routing-list">
+              ${CONTROLLED_ROLES.map((item) => {
+                const dec = routing && routing[item.key];
+                if (!dec) {
+                  return `
+                    <div class="quota-routing-item">
+                      <div class="quota-routing-top">
+                        <strong>${escapeHtml(item.label)}</strong>
+                        <span class="pill pill-muted">等待路由计算</span>
+                      </div>
+                    </div>
+                  `;
+                }
+                const transportClass =
+                  dec.transport === "antigravity-exec" ? "pill-info" : "pill-warning";
+                const fbPill = dec.fallback_used
+                  ? '<span class="pill pill-fallback">&#9888; 已回退</span>'
+                  : '<span class="pill pill-passed">直通</span>';
+                return `
+                  <div class="quota-routing-item">
+                    <div class="quota-routing-top">
+                      <strong>${escapeHtml(item.label)}</strong>
+                      <div class="quota-routing-badges">
+                        <span class="pill ${transportClass} mono">${escapeHtml(dec.transport)}</span>
+                        <span class="pill pill-idle mono">${escapeHtml(dec.model)}</span>
+                        ${fbPill}
+                      </div>
+                    </div>
+                    <div class="quota-routing-reason mono">${escapeHtml(dec.reason || "")}</div>
+                  </div>
+                `;
+              }).join("")}
+            </div>
+          </div>
+
+          <div class="quota-modal-section">
+            <div class="quota-section-title">本机 CLI 就绪状态（零 LLM 消耗检测）</div>
+            <div class="quota-cli-strip">
+              ${["codex", "agy", "claude"]
+                .map((key) => {
+                  const info = cliStatus[key] || { name: key, available: false };
+                  const ok = Boolean(info.available);
+                  return `
+                    <span class="pill ${ok ? "pill-passed" : "pill-muted"}">
+                      <span class="dot"></span>
+                      <span>${escapeHtml(info.name || key)}：${ok ? "已就绪" : "未检测到"}</span>
+                    </span>
+                  `;
+                })
+                .join("")}
+            </div>
+          </div>
+
+          <details class="quota-raw-details" id="quota-raw-details" ${rawDetailsOpen ? "open" : ""}>
+            <summary>原始 <code>agy usage</code> 诊断文本</summary>
+            <pre class="prompt-preview-pre">${escapeHtml(
+              (quota && quota.raw && quota.raw.trim()) || "（暂无原始输出，点击下方「立即刷新额度」获取）"
+            )}</pre>
+          </details>
+        </div>
+        <div class="modal-footer" style="justify-content:space-between;flex-wrap:wrap;">
+          <button type="button" class="btn btn-sm" id="btn-quota-open-stage-models">
+            &#9881; 配置 7 阶段模型
+          </button>
+          <div style="display:flex;gap:8px;">
+            <button type="button" class="btn" data-action="close-modal">关闭</button>
+            <button
+              type="button"
+              class="btn btn-primary"
+              id="btn-modal-refresh-quota"
+              ${s.refreshingQuota ? "disabled" : ""}
+            >
+              <span class="${s.refreshingQuota ? "spin" : ""}" aria-hidden="true">&#8635;</span>
+              <span>${s.refreshingQuota ? "正在刷新额度..." : "立即刷新额度"}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    ctx.openModal(html, (modalRoot) => {
+      const detailsEl = modalRoot.querySelector("#quota-raw-details");
+      if (detailsEl) {
+        detailsEl.addEventListener("toggle", () => {
+          rawDetailsOpen = Boolean(detailsEl.open);
+        });
+      }
+
+      modalRoot.querySelector("#btn-modal-refresh-quota")?.addEventListener("click", () => {
+        ctx.actions.refreshQuota(true);
+      });
+
+      modalRoot.querySelector("#btn-quota-open-stage-models")?.addEventListener("click", () => {
+        activeQuotaModalRerender = null;
+        openStageModelsModal(ctx);
+      });
+
+      modalRoot.querySelectorAll('[data-action="close-modal"]').forEach((btn) => {
+        btn.addEventListener("click", () => {
+          activeQuotaModalRerender = null;
+        });
+      });
+    });
+  }
+
+  activeQuotaModalRerender = () => {
+    if (document.getElementById("quota-detail-modal")) {
+      renderModal();
+    } else {
+      activeQuotaModalRerender = null;
+    }
+  };
+
+  renderModal();
 }
 
 export function openLeaderPromptModal(ctx, customText = null, customTitle = null) {
@@ -592,6 +870,11 @@ export function createTopbar(container, ctx) {
 
     const gemini = quota && quota.gemini ? quota.gemini : null;
     const claudeGpt = quota && quota.claude_gpt ? quota.claude_gpt : null;
+    const gemini5hDisabled = Boolean(gemini && gemini["5h_disabled"]);
+    const geminiWeeklyDisabled = Boolean(gemini && gemini["weekly_disabled"]);
+    const claude5hDisabled = Boolean(claudeGpt && claudeGpt["5h_disabled"]);
+    const claudeWeeklyDisabled = Boolean(claudeGpt && claudeGpt["weekly_disabled"]);
+    const quotaTooltip = buildQuotaTooltip(gemini, claudeGpt, quota);
 
     const connStatus = s.sseStatus || "connecting";
     const connPillClass =
@@ -672,24 +955,37 @@ export function createTopbar(container, ctx) {
         </button>
       </div>
 
-      <!-- 区域 2：精简额度胶囊 + 当前激活路由 -->
+      <!-- 区域 2：额度胶囊 + 一键查额度按钮 + 当前激活路由 -->
       <div class="topbar-group">
-        <button
-          type="button"
-          class="quota-pill-btn"
-          id="btn-quota-capsule"
-          title="点击展开额度详情、刷新额度与模型通道设置"
-        >
-          <span class="quota-mini-item">
-            <span class="dot ${quotaDotClass(gemini && gemini["5h_pct"])}"></span>
-            <span>Gemini ${formatPct(gemini && gemini["5h_pct"])}</span>
-          </span>
-          <span style="color:var(--border-strong);">|</span>
-          <span class="quota-mini-item">
-            <span class="dot ${quotaDotClass(claudeGpt && claudeGpt["5h_pct"])}"></span>
-            <span>Claude ${formatPct(claudeGpt && claudeGpt["5h_pct"])}</span>
-          </span>
-        </button>
+        <div class="quota-bar-group">
+          <button
+            type="button"
+            class="quota-pill-btn"
+            id="btn-quota-capsule"
+            title="${escapeHtml(quotaTooltip)}"
+          >
+            <span class="quota-mini-item ${isWindowDanger(gemini, "5h") ? "quota-mini-danger" : ""}">
+              <span class="dot ${quotaDotClass(gemini && gemini["5h_pct"], gemini5hDisabled)}"></span>
+              <span>Gemini ${escapeHtml(formatPct(gemini && gemini["5h_pct"], gemini5hDisabled))}</span>
+            </span>
+            <span style="color:var(--border-strong);">|</span>
+            <span class="quota-mini-item ${isWindowDanger(claudeGpt, "5h") ? "quota-mini-danger" : ""}">
+              <span class="dot ${quotaDotClass(claudeGpt && claudeGpt["5h_pct"], claude5hDisabled)}"></span>
+              <span>Claude ${escapeHtml(formatPct(claudeGpt && claudeGpt["5h_pct"], claude5hDisabled))}</span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            class="btn btn-sm quota-refresh-btn"
+            id="btn-topbar-refresh-quota"
+            title="执行零 LLM 消耗的 agy usage 实时查询最新额度"
+            ${s.refreshingQuota ? "disabled" : ""}
+          >
+            <span class="${s.refreshingQuota ? "spin" : ""}" aria-hidden="true">&#8635;</span>
+            <span>${s.refreshingQuota ? "查询中" : "查额度"}</span>
+          </button>
+        </div>
 
         ${
           feRoute
@@ -792,30 +1088,38 @@ export function createTopbar(container, ctx) {
               <div class="settings-section">
                 <div class="settings-section-head">
                   <span class="control-label">Antigravity 额度（5h / 本周）</span>
-                  <button
-                    type="button"
-                    class="btn btn-xs"
-                    id="btn-refresh-quota"
-                    title="执行零消耗 agy usage 刷新最新额度"
-                    ${s.refreshingQuota ? "disabled" : ""}
-                  >
-                    <span class="${s.refreshingQuota ? "spin" : ""}" aria-hidden="true">&#8635;</span>
-                    <span>刷新额度</span>
-                  </button>
+                  <div style="display:flex;gap:5px;">
+                    <button
+                      type="button"
+                      class="btn btn-xs"
+                      id="btn-popover-open-quota"
+                      title="打开完整额度与通道查询弹窗"
+                    >&#128202; 详情</button>
+                    <button
+                      type="button"
+                      class="btn btn-xs"
+                      id="btn-refresh-quota"
+                      title="执行零消耗 agy usage 刷新最新额度"
+                      ${s.refreshingQuota ? "disabled" : ""}
+                    >
+                      <span class="${s.refreshingQuota ? "spin" : ""}" aria-hidden="true">&#8635;</span>
+                      <span>刷新额度</span>
+                    </button>
+                  </div>
                 </div>
 
                 <div class="settings-quota-grid">
                   <div class="settings-quota-card">
                     <div class="quota-pool-head">
                       <span class="quota-pool-name">Gemini</span>
-                      <span class="quota-pool-val">${formatPct(gemini && gemini["5h_pct"])} / ${formatPct(gemini && gemini["weekly_pct"])}</span>
+                      <span class="quota-pool-val">${escapeHtml(formatPct(gemini && gemini["5h_pct"], gemini5hDisabled))} / ${escapeHtml(formatPct(gemini && gemini["weekly_pct"], geminiWeeklyDisabled))}</span>
                     </div>
                     <div class="quota-bars">
                       <div class="quota-bar-track" title="5h 剩余">
-                        <div class="quota-bar-fill ${quotaBarClass(gemini && gemini["5h_pct"])}" style="width:${gemini && gemini["5h_pct"] != null ? Math.max(0, Math.min(100, Number(gemini["5h_pct"]))) : 0}%"></div>
+                        <div class="quota-bar-fill ${quotaBarClass(gemini && gemini["5h_pct"], gemini5hDisabled)}" style="width:${!gemini5hDisabled && gemini && gemini["5h_pct"] != null ? Math.max(0, Math.min(100, Number(gemini["5h_pct"]))) : 0}%"></div>
                       </div>
                       <div class="quota-bar-track" title="本周剩余">
-                        <div class="quota-bar-fill ${quotaBarClass(gemini && gemini["weekly_pct"])}" style="width:${gemini && gemini["weekly_pct"] != null ? Math.max(0, Math.min(100, Number(gemini["weekly_pct"]))) : 0}%"></div>
+                        <div class="quota-bar-fill ${quotaBarClass(gemini && gemini["weekly_pct"], geminiWeeklyDisabled)}" style="width:${!geminiWeeklyDisabled && gemini && gemini["weekly_pct"] != null ? Math.max(0, Math.min(100, Number(gemini["weekly_pct"]))) : 0}%"></div>
                       </div>
                     </div>
                     <div class="settings-quota-reset">5h ${escapeHtml(formatResetShort(gemini && gemini["5h_reset"]))}</div>
@@ -824,14 +1128,14 @@ export function createTopbar(container, ctx) {
                   <div class="settings-quota-card">
                     <div class="quota-pool-head">
                       <span class="quota-pool-name">Claude/GPT</span>
-                      <span class="quota-pool-val">${formatPct(claudeGpt && claudeGpt["5h_pct"])} / ${formatPct(claudeGpt && claudeGpt["weekly_pct"])}</span>
+                      <span class="quota-pool-val">${escapeHtml(formatPct(claudeGpt && claudeGpt["5h_pct"], claude5hDisabled))} / ${escapeHtml(formatPct(claudeGpt && claudeGpt["weekly_pct"], claudeWeeklyDisabled))}</span>
                     </div>
                     <div class="quota-bars">
                       <div class="quota-bar-track" title="5h 剩余">
-                        <div class="quota-bar-fill ${quotaBarClass(claudeGpt && claudeGpt["5h_pct"])}" style="width:${claudeGpt && claudeGpt["5h_pct"] != null ? Math.max(0, Math.min(100, Number(claudeGpt["5h_pct"]))) : 0}%"></div>
+                        <div class="quota-bar-fill ${quotaBarClass(claudeGpt && claudeGpt["5h_pct"], claude5hDisabled)}" style="width:${!claude5hDisabled && claudeGpt && claudeGpt["5h_pct"] != null ? Math.max(0, Math.min(100, Number(claudeGpt["5h_pct"]))) : 0}%"></div>
                       </div>
                       <div class="quota-bar-track" title="本周剩余">
-                        <div class="quota-bar-fill ${quotaBarClass(claudeGpt && claudeGpt["weekly_pct"])}" style="width:${claudeGpt && claudeGpt["weekly_pct"] != null ? Math.max(0, Math.min(100, Number(claudeGpt["weekly_pct"]))) : 0}%"></div>
+                        <div class="quota-bar-fill ${quotaBarClass(claudeGpt && claudeGpt["weekly_pct"], claudeWeeklyDisabled)}" style="width:${!claudeWeeklyDisabled && claudeGpt && claudeGpt["weekly_pct"] != null ? Math.max(0, Math.min(100, Number(claudeGpt["weekly_pct"]))) : 0}%"></div>
                       </div>
                     </div>
                     <div class="settings-quota-reset">5h ${escapeHtml(formatResetShort(claudeGpt && claudeGpt["5h_reset"]))}</div>
@@ -892,7 +1196,21 @@ export function createTopbar(container, ctx) {
       render();
     };
     container.querySelector("#btn-toggle-settings")?.addEventListener("click", toggleSettings);
-    container.querySelector("#btn-quota-capsule")?.addEventListener("click", toggleSettings);
+    container.querySelector("#btn-quota-capsule")?.addEventListener("click", () => {
+      if (settingsOpen) {
+        settingsOpen = false;
+        render();
+      }
+      openQuotaModal(ctx);
+    });
+    container.querySelector("#btn-topbar-refresh-quota")?.addEventListener("click", () => {
+      ctx.actions.refreshQuota(true);
+    });
+    container.querySelector("#btn-popover-open-quota")?.addEventListener("click", () => {
+      settingsOpen = false;
+      render();
+      openQuotaModal(ctx);
+    });
     container.querySelector("#btn-close-settings")?.addEventListener("click", closeSettings);
 
     container.querySelector("#btn-open-stage-models")?.addEventListener("click", () => {
@@ -934,6 +1252,10 @@ export function createTopbar(container, ctx) {
     container.querySelector("#btn-toggle-theme")?.addEventListener("click", () => {
       ctx.actions.toggleTheme();
     });
+
+    if (typeof activeQuotaModalRerender === "function") {
+      activeQuotaModalRerender();
+    }
   }
 
   return { render };

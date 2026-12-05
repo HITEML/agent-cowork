@@ -246,7 +246,53 @@ class TestStateAndParsing(unittest.TestCase):
         alt = parse_agy_usage(alt_text)
         self.assertTrue(alt["available"])
         self.assertEqual(alt["gemini"]["5h_pct"], 82)
+        self.assertFalse(alt["gemini"]["5h_disabled"])
+        self.assertFalse(alt["gemini"]["weekly_disabled"])
         self.assertEqual(alt["claude_gpt"]["5h_pct"], 15)
+        self.assertFalse(alt["claude_gpt"]["5h_disabled"])
+
+    def test_parse_agy_usage_disabled_and_unparsed_and_fallback(self) -> None:
+        disabled_output = (
+            "Gemini Models\tWeekly Limit Remaining\t67%\t2026-12-11T16:12:44Z\n"
+            "Gemini Models\tFive Hour Limit Remaining\t50%\t2026-12-05T11:23:02Z\n"
+            "Claude and GPT models\tWeekly Limit Remaining\t50%\t2026-12-12T05:25:30Z\n"
+            "Claude and GPT models\tFive Hour Limit Remaining\tdisabled\n"
+        )
+        parsed = parse_agy_usage(disabled_output)
+        self.assertTrue(parsed["available"])
+        self.assertIsNone(parsed["error"])
+        self.assertEqual(parsed["gemini"]["5h_pct"], 50)
+        self.assertFalse(parsed["gemini"]["5h_disabled"])
+        self.assertFalse(parsed["gemini"]["weekly_disabled"])
+
+        self.assertEqual(parsed["claude_gpt"]["5h_pct"], 0)
+        self.assertTrue(parsed["claude_gpt"]["5h_disabled"])
+        self.assertIsNone(parsed["claude_gpt"]["5h_reset"])
+        self.assertEqual(parsed["claude_gpt"]["weekly_pct"], 50)
+        self.assertFalse(parsed["claude_gpt"]["weekly_disabled"])
+
+        # Truly unparsed lines remain None with disabled=False
+        partial = parse_agy_usage("Gemini Models\tWeekly Limit Remaining\t70%\t2026-12-11T16:12:44Z\n")
+        self.assertTrue(partial["available"])
+        self.assertIsNone(partial["gemini"]["5h_pct"])
+        self.assertFalse(partial["gemini"]["5h_disabled"])
+        self.assertIsNone(partial["claude_gpt"]["5h_pct"])
+        self.assertFalse(partial["claude_gpt"]["5h_disabled"])
+
+        # resolve_claude_transport triggers fallback with explicit disabled reason
+        d_review = resolve_claude_transport("auto", parsed, allow_neon_fallback=False, role="designer")
+        self.assertEqual(d_review["transport"], "claude-review")
+        self.assertTrue(d_review["fallback_used"])
+        self.assertFalse(d_review["quota_ok"])
+        self.assertIn("disabled", d_review["reason"].lower())
+
+        d_neon = resolve_claude_transport(
+            "auto", parsed, allow_neon_fallback=True, role="operator_frontend"
+        )
+        self.assertEqual(d_neon["transport"], "antigravity-exec")
+        self.assertEqual(d_neon["model"], "gemini-4-neon-high")
+        self.assertTrue(d_neon["fallback_used"])
+        self.assertIn("disabled", d_neon["reason"].lower())
 
     def test_check_agy_usage_mocked(self) -> None:
         def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
@@ -738,13 +784,22 @@ class TestControlPlaneAPI(unittest.TestCase):
         q0 = self.client.get("/api/quota").json()
         self.assertEqual(self.quota_calls, 0)
         self.assertFalse(q0["available"])
+        self.assertEqual(set(q0["cli_status"].keys()), {"codex", "agy", "claude"})
+        for cli_key, cli_info in q0["cli_status"].items():
+            self.assertEqual(set(cli_info.keys()), {"name", "available"}, f"Unexpected keys in cli_status[{cli_key}]")
+            self.assertTrue(cli_info["available"])
+            self.assertNotIn("mock-", cli_info["name"])
 
         # Refresh invokes checker once
         q1 = self.client.get("/api/quota?refresh=1").json()
         self.assertEqual(self.quota_calls, 1)
         self.assertTrue(q1["available"])
         self.assertEqual(q1["claude_gpt"]["5h_pct"], 0)
+        self.assertFalse(q1["claude_gpt"]["5h_disabled"])
+        self.assertFalse(q1["claude_gpt"]["weekly_disabled"])
         self.assertEqual(q1["routing"]["operator_frontend"]["transport"], "claude-review")
+        self.assertEqual(set(q1["cli_status"].keys()), {"codex", "agy", "claude"})
+        self.assertTrue(q1["cli_status"]["agy"]["available"])
 
         # Subsequent GET /api/quota serves cache
         q2 = self.client.get("/api/quota").json()
