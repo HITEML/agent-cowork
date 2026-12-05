@@ -1,13 +1,11 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    Start the dev-cowork local Web Control Plane (Starlette + Uvicorn) on 127.0.0.1.
+    启动 dev-cowork 本地 Web 控制面（Starlette + Uvicorn，仅监听 127.0.0.1）。
 
 .DESCRIPTION
-    Auto-discovers a real python.exe (filtering out Microsoft WindowsApps stubs
-    and verifying starlette + uvicorn availability), optionally selects an
-    initial project via COWORK_PROJECT_PATH, and launches Uvicorn bound strictly
-    to loopback 127.0.0.1.
+    自动探测真实 python.exe（过滤 WindowsApps 空壳并校验 starlette + uvicorn），
+    检查目标端口是否已有实例运行，可选在服务就绪后自动弹出浏览器（-OpenBrowser）。
 #>
 
 [CmdletBinding()]
@@ -17,7 +15,9 @@ param(
 
     [string]$ProjectPath = '',
 
-    [switch]$Reload
+    [switch]$Reload,
+
+    [switch]$OpenBrowser
 )
 
 Set-StrictMode -Version Latest
@@ -30,6 +30,16 @@ $OutputEncoding = $Utf8NoBom
 function Resolve-FullPath {
     param([string]$Path)
     return ([System.IO.Path]::GetFullPath($Path)).TrimEnd([char[]]@('\', '/'))
+}
+
+function Test-WebServerHealthy {
+    param([string]$HealthUrl)
+    try {
+        $resp = Invoke-WebRequest -UseBasicParsing -Uri $HealthUrl -TimeoutSec 2 -ErrorAction Stop
+        return ($resp.StatusCode -eq 200)
+    } catch {
+        return $false
+    }
 }
 
 function Test-ControlPlanePython {
@@ -76,7 +86,21 @@ function Find-ControlPlanePython {
         }
     }
 
-    throw "No usable python.exe with 'starlette' and 'uvicorn' installed was found. Set COWORK_PYTHON_BIN or install starlette and uvicorn."
+    throw "未找到安装了 'starlette' 和 'uvicorn' 的可用 python.exe。请设置 COWORK_PYTHON_BIN 环境变量或先安装依赖。"
+}
+
+$BaseUrl = "http://127.0.0.1:$Port/"
+$HealthUrl = "http://127.0.0.1:$Port/api/health"
+
+# 1. 如果控制面已在运行，直接提示并打开浏览器（不报错退出）
+if (Test-WebServerHealthy -HealthUrl $HealthUrl) {
+    Write-Host '=== dev-cowork 本地 Web 控制面 ==='
+    Write-Host "控制面已在运行：$BaseUrl"
+    if ($OpenBrowser) {
+        Write-Host '正在为您打开浏览器...'
+        Start-Process $BaseUrl
+    }
+    exit 0
 }
 
 $FrameworkRoot = Resolve-FullPath (Split-Path -Parent $PSScriptRoot)
@@ -85,7 +109,7 @@ $PythonBin = Find-ControlPlanePython
 if (-not [string]::IsNullOrWhiteSpace($ProjectPath)) {
     $resolvedProject = Resolve-FullPath $ProjectPath
     if (-not (Test-Path -LiteralPath $resolvedProject -PathType Container)) {
-        throw "ProjectPath directory does not exist: $resolvedProject"
+        throw "指定的项目目录不存在：$resolvedProject"
     }
     $env:COWORK_PROJECT_PATH = $resolvedProject
 }
@@ -94,14 +118,39 @@ $env:PYTHONUTF8 = '1'
 $env:COWORK_WEB_HOST = '127.0.0.1'
 $env:COWORK_WEB_PORT = [string]$Port
 
-Write-Host '=== dev-cowork Web Control Plane ==='
-Write-Host "Framework : $FrameworkRoot"
-Write-Host "Python    : $PythonBin"
-Write-Host "URL       : http://127.0.0.1:$Port/"
+Write-Host '============================================'
+Write-Host '  dev-cowork 本地 Web 控制面正在启动...'
+Write-Host '============================================'
+Write-Host "访问地址 : $BaseUrl"
+Write-Host "框架目录 : $FrameworkRoot"
+Write-Host "Python   : $PythonBin"
 if ($env:COWORK_PROJECT_PATH) {
-    Write-Host "Project   : $($env:COWORK_PROJECT_PATH)"
+    Write-Host "初始项目 : $($env:COWORK_PROJECT_PATH)"
 }
+if ($OpenBrowser) {
+    Write-Host '自动打开 : 服务就绪后将自动弹出默认浏览器（最多等待 15 秒）'
+}
+Write-Host '停止方式 : 在此窗口按 Ctrl+C 或直接关闭窗口即可停止服务'
 Write-Host ''
+
+$browserJob = $null
+if ($OpenBrowser) {
+    $browserJob = Start-Job -ScriptBlock {
+        param([string]$TargetHealthUrl, [string]$TargetBaseUrl)
+        $deadline = (Get-Date).AddSeconds(15)
+        while ((Get-Date) -lt $deadline) {
+            try {
+                $r = Invoke-WebRequest -UseBasicParsing -Uri $TargetHealthUrl -TimeoutSec 1 -ErrorAction Stop
+                if ($r.StatusCode -eq 200) {
+                    Start-Process $TargetBaseUrl
+                    return
+                }
+            } catch {
+                Start-Sleep -Milliseconds 350
+            }
+        }
+    } -ArgumentList $HealthUrl, $BaseUrl
+}
 
 Push-Location -LiteralPath $FrameworkRoot
 try {
@@ -117,5 +166,9 @@ try {
     & $PythonBin @uvicornArgs
     exit $LASTEXITCODE
 } finally {
+    if ($null -ne $browserJob) {
+        Stop-Job -Job $browserJob -ErrorAction SilentlyContinue
+        Remove-Job -Job $browserJob -Force -ErrorAction SilentlyContinue
+    }
     Pop-Location
 }

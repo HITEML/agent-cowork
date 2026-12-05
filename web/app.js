@@ -2,7 +2,7 @@ import { api, createGlobalEventClient } from "./api.js";
 import { escapeHtml } from "./markdown.js";
 import { createPipeline } from "./components/pipeline.js";
 import { createTerminal } from "./components/terminal.js";
-import { createTopbar, openProjectModal } from "./components/topbar.js";
+import { createTopbar } from "./components/topbar.js";
 import { createTriage } from "./components/triage.js";
 import { createWorkbench } from "./components/workbench.js";
 
@@ -66,7 +66,7 @@ const store = {
 // ─── DOM 挂载点 ──────────────────────────────────────────────────────────────
 
 const topbarEl = document.getElementById("topbar");
-const onboardingEl = document.getElementById("onboarding-banner");
+const quickstartEl = document.getElementById("quickstart-section");
 const pipelineEl = document.getElementById("pipeline-section");
 const workbenchEl = document.getElementById("workbench-pane");
 const triageEl = document.getElementById("triage-pane");
@@ -131,34 +131,6 @@ let workbenchComp;
 let triageComp;
 let terminalComp;
 
-function renderOnboarding() {
-  if (store.activeProject) {
-    onboardingEl.classList.add("hidden");
-    onboardingEl.innerHTML = "";
-    return;
-  }
-  onboardingEl.classList.remove("hidden");
-  onboardingEl.innerHTML = `
-    <div class="onboarding-copy">
-      <h2>尚未选择活动项目</h2>
-      <p>
-        请选择本地已有代码仓库，或运行 <code>attach_cowork.ps1</code> 一键挂载
-        <code>.cowork/</code> 协同产物、实时 SSE 执行终端与审查分流板。
-      </p>
-    </div>
-    <div class="onboarding-actions">
-      <button type="button" class="btn btn-primary" id="btn-onboard-attach">+ 一键挂载并接入项目</button>
-      <button type="button" class="btn" id="btn-onboard-select">选择已有目录</button>
-    </div>
-  `;
-  onboardingEl.querySelector("#btn-onboard-attach")?.addEventListener("click", () => {
-    openProjectModal(ctx, "attach");
-  });
-  onboardingEl.querySelector("#btn-onboard-select")?.addEventListener("click", () => {
-    openProjectModal(ctx, "select");
-  });
-}
-
 function renderTabBadges() {
   const existingArtifacts = (store.artifacts || []).filter((a) => a.exists).length;
   const totalArtifacts = (store.artifacts || []).length || 8;
@@ -217,7 +189,6 @@ function setActiveTab(tab) {
 }
 
 function renderAll({ includeWorkbench = true } = {}) {
-  renderOnboarding();
   renderTabBadges();
   renderStatusbar();
   topbarComp.render();
@@ -409,6 +380,7 @@ const actions = {
       const res = await api.listArtifacts();
       store.artifacts = res.artifacts || [];
       renderTabBadges();
+      pipelineComp.render();
       if (!workbenchComp.isDirty()) {
         workbenchComp.render();
       }
@@ -436,6 +408,7 @@ const actions = {
     try {
       store.reviewTags = await api.getReviewTags();
       renderTabBadges();
+      pipelineComp.render();
       triageComp.render();
     } catch (_) {}
   },
@@ -488,6 +461,10 @@ const actions = {
     pipelineComp.render();
   },
 
+  switchTab(tab) {
+    setActiveTab(tab);
+  },
+
   openArtifactInWorkbench(name) {
     setActiveTab("workbench");
     workbenchComp.openArtifact(name);
@@ -505,7 +482,7 @@ const ctx = {
 // ─── 初始化子组件 ────────────────────────────────────────────────────────────
 
 topbarComp = createTopbar(topbarEl, ctx);
-pipelineComp = createPipeline(pipelineEl, ctx);
+pipelineComp = createPipeline(pipelineEl, ctx, quickstartEl);
 workbenchComp = createWorkbench(workbenchEl, ctx);
 triageComp = createTriage(triageEl, ctx);
 terminalComp = createTerminal(terminalEl, ctx);

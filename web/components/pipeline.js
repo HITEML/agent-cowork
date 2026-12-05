@@ -1,4 +1,5 @@
 import { escapeHtml } from "../markdown.js";
+import { openProjectModal } from "./topbar.js";
 
 const ROLE_META = {
   leader: {
@@ -102,6 +103,121 @@ function statusPillClass(status) {
     default:
       return "pill-idle";
   }
+}
+
+/**
+ * 根据 .cowork/ 产物存在状态、stage_status 与待处理审查项自动推断“推荐下一步”。
+ */
+export function computeRecommendation(state) {
+  if (!state.activeProject) {
+    return {
+      kind: "no_project",
+      roles: [],
+      title: "第 1 步：选择或挂载本地项目",
+      summary: "先接入一个本地项目文件夹，即可启用下达需求与五角色协同流水线。",
+      actions: [],
+    };
+  }
+
+  const artMap = new Map((state.artifacts || []).map((a) => [a.name, Boolean(a.exists)]));
+  const stage = (state.coworkState && state.coworkState.stage_status) || {};
+  const openReviewCount = ((state.reviewTags && state.reviewTags.items) || []).filter((it) => {
+    const st = String(it.status || "OPEN").toUpperCase();
+    return st !== "RESOLVED" && st !== "FIXED" && st !== "CLOSED";
+  }).length;
+
+  const hasBrief = Boolean(artMap.get("01_TASK_BRIEF.md"));
+  const hasDesign = Boolean(artMap.get("02_DESIGN_SPEC.md"));
+  const feDone =
+    stage.operator_frontend === "passed" || Boolean(artMap.get("03_IMPL_FRONTEND.md"));
+  const beDone =
+    stage.operator_backend === "passed" || Boolean(artMap.get("03_IMPL_BACKEND.md"));
+  const hasDocs = Boolean(artMap.get("04_DOCS_LOG.md"));
+  const hasReview = Boolean(artMap.get("05_REVIEW_REPORT.md"));
+
+  if (!hasBrief) {
+    return {
+      kind: "step",
+      roles: ["leader"],
+      title: "推荐下一步：第 1 步 · Leader 需求拆解",
+      summary: "尚未生成 01_TASK_BRIEF.md。请在上方输入框直接填写需求，或点击派发 Leader 统筹。",
+      actions: [{ label: "派发 Leader 统筹", type: "role", role: "leader" }],
+    };
+  }
+
+  if (!hasDesign) {
+    return {
+      kind: "step",
+      roles: ["designer"],
+      title: "推荐下一步：第 2 步 · Designer 架构规划",
+      summary: "已存在 01_TASK_BRIEF.md，推荐派发 Designer 生成架构方案与接口契约（02_DESIGN_SPEC.md）。",
+      actions: [{ label: "派发 Designer 架构规划", type: "role", role: "designer" }],
+    };
+  }
+
+  if (!feDone || !beDone) {
+    const pendingRoles = [];
+    const actions = [];
+    if (!feDone) {
+      pendingRoles.push("operator_frontend");
+      actions.push({ label: "派发前端编码", type: "role", role: "operator_frontend" });
+    }
+    if (!beDone) {
+      pendingRoles.push("operator_backend");
+      actions.push({ label: "派发后端编码", type: "role", role: "operator_backend" });
+    }
+    const desc =
+      !feDone && !beDone
+        ? "设计方案已就绪，推荐并行派发 Operator 前端编码 与 Operator 后端编码。"
+        : !feDone
+          ? "后端轨道已就绪，推荐派发 Operator 前端编码 补齐界面实现。"
+          : "前端轨道已就绪，推荐派发 Operator 后端编码 补齐接口与单测。";
+    return {
+      kind: "step",
+      roles: pendingRoles,
+      title: "推荐下一步：第 3 步 · 前后端编码实现",
+      summary: desc,
+      actions,
+    };
+  }
+
+  if (!hasDocs) {
+    return {
+      kind: "step",
+      roles: ["writer"],
+      title: "推荐下一步：第 4 步 · Writer 文档写作",
+      summary: "前后端实现已落盘，推荐派发 Writer 更新 04_DOCS_LOG.md 与项目文档。",
+      actions: [{ label: "派发 Writer 文档写作", type: "role", role: "writer" }],
+    };
+  }
+
+  if (!hasReview) {
+    return {
+      kind: "step",
+      roles: ["reviewer_dual"],
+      title: "推荐下一步：第 5 步 · Reviewer 独立双审",
+      summary: "文档已更新，推荐运行 Claude + GPT 独立双审生成 05_REVIEW_REPORT.md。",
+      actions: [{ label: "运行独立双审", type: "role", role: "reviewer_dual" }],
+    };
+  }
+
+  if (openReviewCount > 0) {
+    return {
+      kind: "triage",
+      roles: [],
+      title: `推荐下一步：处理 ${openReviewCount} 条待修复审查问题`,
+      summary: "05_REVIEW_REPORT.md 中仍有未解决的审查项，建议前往“审查分流板”一键派发修复。",
+      actions: [{ label: `前往审查分流板（${openReviewCount}）`, type: "tab", tab: "triage" }],
+    };
+  }
+
+  return {
+    kind: "done",
+    roles: [],
+    title: "本轮五阶段协同与双审已全部闭合",
+    summary: "所有产物与审查项均已完成！你可以在上方输入新需求开启下一轮迭代。",
+    actions: [{ label: "查看审查报告", type: "artifact", name: "05_REVIEW_REPORT.md" }],
+  };
 }
 
 function getEffectiveRouteInfo(role, coworkState, routing) {
@@ -346,8 +462,185 @@ export function openDispatchModal(ctx, options = {}) {
   renderModal();
 }
 
-export function createPipeline(container, ctx) {
-  function renderNode(role) {
+export function createPipeline(container, ctx, quickstartEl) {
+  let quickDraft = "";
+  let quickSubmitting = false;
+
+  function renderNextStepStripHtml(rec) {
+    const stripClass =
+      rec.kind === "triage" ? "is-warning" : rec.kind === "done" ? "is-done" : "";
+    const badgeClass =
+      rec.kind === "triage"
+        ? "pill-warning"
+        : rec.kind === "done"
+          ? "pill-passed"
+          : "pill-recommended";
+
+    return `
+      <div class="next-step-strip ${stripClass}">
+        <div class="next-step-left">
+          <span class="pill ${badgeClass}">&#9733; ${escapeHtml(rec.title)}</span>
+          <span>${escapeHtml(rec.summary)}</span>
+        </div>
+        <div class="next-step-actions">
+          ${rec.actions
+            .map((act, idx) => {
+              if (act.type === "role") {
+                return `<button type="button" class="btn btn-sm ${idx === 0 ? "btn-primary" : ""}" data-rec-role="${escapeHtml(act.role)}">&#9654; ${escapeHtml(act.label)}</button>`;
+              }
+              if (act.type === "tab") {
+                return `<button type="button" class="btn btn-sm btn-warning" data-rec-tab="${escapeHtml(act.tab)}">${escapeHtml(act.label)}</button>`;
+              }
+              if (act.type === "artifact") {
+                return `<button type="button" class="btn btn-sm" data-rec-artifact="${escapeHtml(act.name)}">${escapeHtml(act.label)}</button>`;
+              }
+              return "";
+            })
+            .join("")}
+        </div>
+      </div>
+    `;
+  }
+
+  function bindNextStepActions(root) {
+    root.querySelectorAll("[data-rec-role]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const role = btn.dataset.recRole;
+        if (role) openDispatchModal(ctx, { role });
+      });
+    });
+    root.querySelectorAll("[data-rec-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tab = btn.dataset.recTab;
+        if (tab) ctx.actions.switchTab(tab);
+      });
+    });
+    root.querySelectorAll("[data-rec-artifact]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const name = btn.dataset.recArtifact;
+        if (name) ctx.actions.openArtifactInWorkbench(name);
+      });
+    });
+  }
+
+  function renderQuickstart(rec) {
+    if (!quickstartEl) return;
+    const s = ctx.getState();
+
+    // 若用户正在输入框中打字，仅原地更新“推荐下一步”引导条，避免打断输入焦点
+    const existingInput = quickstartEl.querySelector("#quickstart-demand-input");
+    if (s.activeProject && existingInput && document.activeElement === existingInput) {
+      const stripHost = quickstartEl.querySelector("#next-step-host");
+      if (stripHost) {
+        stripHost.innerHTML = renderNextStepStripHtml(rec);
+        bindNextStepActions(stripHost);
+      }
+      return;
+    }
+
+    if (!s.activeProject) {
+      quickstartEl.innerHTML = `
+        <div class="quickstart-card onboarding-mode">
+          <div class="quickstart-onboard-copy">
+            <div><span class="pill pill-recommended">第 1 步 · 准备项目</span></div>
+            <h2>选择或挂载一个本地项目文件夹</h2>
+            <p>
+              点击右侧按钮填入项目路径即可一键接入 <code>.cowork/</code> 协同目录（默认不修改任何全局配置）。
+              接入完成后，在顶部直接输入一句话需求即可启动五角色流水线。
+            </p>
+          </div>
+          <div class="onboarding-actions">
+            <button type="button" class="btn btn-primary" id="btn-qs-attach">+ 选择 / 挂载本地项目</button>
+            <button type="button" class="btn" id="btn-qs-select">直接打开已有目录</button>
+          </div>
+        </div>
+      `;
+      quickstartEl.querySelector("#btn-qs-attach")?.addEventListener("click", () => {
+        openProjectModal(ctx, "attach");
+      });
+      quickstartEl.querySelector("#btn-qs-select")?.addEventListener("click", () => {
+        openProjectModal(ctx, "select");
+      });
+      return;
+    }
+
+    quickstartEl.innerHTML = `
+      <div class="quickstart-card">
+        <form id="quickstart-demand-form" class="quickstart-form-row">
+          <input
+            id="quickstart-demand-input"
+            type="text"
+            class="input quickstart-input"
+            placeholder="输入需求快速开始，例如：给用户模块增加导出 CSV 接口和前端下载按钮，并补齐单测"
+            value="${escapeHtml(quickDraft)}"
+            ${quickSubmitting ? "disabled" : ""}
+          />
+          <button
+            type="submit"
+            class="btn btn-primary quickstart-submit-btn"
+            ${quickSubmitting ? "disabled" : ""}
+          >
+            ${quickSubmitting ? '<span class="spin">&#9696;</span> 派发中...' : "&#9654; 开始任务（Leader 拆解）"}
+          </button>
+        </form>
+
+        <div id="next-step-host">
+          ${renderNextStepStripHtml(rec)}
+        </div>
+      </div>
+    `;
+
+    const inputEl = quickstartEl.querySelector("#quickstart-demand-input");
+    if (inputEl) {
+      inputEl.addEventListener("input", () => {
+        quickDraft = inputEl.value;
+      });
+    }
+
+    const formEl = quickstartEl.querySelector("#quickstart-demand-form");
+    if (formEl) {
+      formEl.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const text = quickDraft.trim();
+        if (!text) {
+          ctx.toast("请先输入需求描述", "warning", "例如：给用户模块增加导出 CSV 接口和前端下载按钮");
+          inputEl?.focus();
+          return;
+        }
+        const structuredPrompt = [
+          `新需求：${text}`,
+          "",
+          "请作为 Leader 统筹完成以下工作：",
+          "1. 结合当前仓库代码梳理需求范围、风险与验收标准，写入 .cowork/01_TASK_BRIEF.md。",
+          "2. 明确后续 Designer 架构规划与前后端 Operator 的边界拆分建议。",
+        ].join("\n");
+
+        quickSubmitting = true;
+        renderQuickstart(rec);
+        try {
+          await ctx.actions.runJob({
+            role: "leader",
+            prompt: structuredPrompt,
+          });
+          quickDraft = "";
+          const termPane = document.getElementById("terminal-pane");
+          if (termPane && window.innerWidth < 1280) {
+            termPane.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          }
+        } catch (err) {
+          ctx.toast("派发 Leader 任务失败", "error", err.detail || err.message);
+        } finally {
+          quickSubmitting = false;
+          render();
+        }
+      });
+    }
+
+    const stripHost = quickstartEl.querySelector("#next-step-host");
+    if (stripHost) bindNextStepActions(stripHost);
+  }
+
+  function renderNode(role, recommendedSet) {
     const s = ctx.getState();
     const meta = ROLE_META[role];
     const cowork = s.coworkState || {};
@@ -364,9 +657,10 @@ export function createPipeline(container, ctx) {
     const route = getEffectiveRouteInfo(role, cowork, s.routing);
     const threadId = threads[role] || "";
     const disabled = !s.activeProject;
+    const isRecommended = Boolean(s.activeProject && recommendedSet.has(role));
 
     return `
-      <article class="role-node status-${escapeHtml(stageStatus)}" data-role="${escapeHtml(role)}">
+      <article class="role-node status-${escapeHtml(stageStatus)} ${isRecommended ? "is-recommended" : ""}" data-role="${escapeHtml(role)}">
         <div class="role-node-head">
           <div class="role-node-title" title="${escapeHtml(meta.label)} — ${escapeHtml(meta.subtitle)}">
             <span class="role-step-num">${escapeHtml(meta.step)}</span>
@@ -377,6 +671,16 @@ export function createPipeline(container, ctx) {
             ${escapeHtml(formatStageStatus(stageStatus))}
           </span>
         </div>
+
+        ${
+          isRecommended
+            ? `
+          <div class="role-meta-row">
+            <span class="pill pill-recommended">&#9733; 推荐下一步</span>
+          </div>
+        `
+            : ""
+        }
 
         <div class="role-meta-row">
           <span
@@ -409,7 +713,7 @@ export function createPipeline(container, ctx) {
         <div class="role-actions">
           <button
             type="button"
-            class="btn btn-sm btn-run ${stageStatus === "running" ? "" : "btn-primary"}"
+            class="btn btn-sm btn-run ${isRecommended || stageStatus !== "running" ? "btn-primary" : ""}"
             data-run-role="${escapeHtml(role)}"
             ${disabled ? "disabled" : ""}
           >
@@ -461,6 +765,10 @@ export function createPipeline(container, ctx) {
     const s = ctx.getState();
     const cowork = s.coworkState || {};
     const runningCount = (s.jobs || []).filter((j) => j.status === "running" || j.status === "queued").length;
+    const rec = computeRecommendation(s);
+    const recommendedSet = new Set(rec.roles || []);
+
+    renderQuickstart(rec);
 
     container.innerHTML = `
       <div class="pipeline-card">
@@ -474,7 +782,7 @@ export function createPipeline(container, ctx) {
           </div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <span class="mono" style="font-size:11px;color:var(--text-muted);">
-              ${s.activeProject ? escapeHtml(s.activeProject) : "请先在顶部选择或挂载项目以启用任务派发"}
+              ${s.activeProject ? escapeHtml(s.activeProject) : "请先在上方选择或挂载项目以启用任务派发"}
             </span>
             ${
               cowork.updated_at
@@ -485,9 +793,9 @@ export function createPipeline(container, ctx) {
         </div>
 
         <div class="pipeline-flow">
-          ${renderNode("leader")}
+          ${renderNode("leader", recommendedSet)}
           <div class="pipeline-connector" aria-hidden="true">&#8594;</div>
-          ${renderNode("designer")}
+          ${renderNode("designer", recommendedSet)}
 
           <div class="pipeline-fork-bracket" aria-hidden="true">
             <svg viewBox="0 0 26 110" fill="none" stroke="currentColor" stroke-width="1.6">
@@ -496,8 +804,8 @@ export function createPipeline(container, ctx) {
           </div>
 
           <div class="pipeline-fork" aria-label="前后端并行编码双轨">
-            ${renderNode("operator_frontend")}
-            ${renderNode("operator_backend")}
+            ${renderNode("operator_frontend", recommendedSet)}
+            ${renderNode("operator_backend", recommendedSet)}
           </div>
 
           <div class="pipeline-fork-bracket" aria-hidden="true">
@@ -506,9 +814,9 @@ export function createPipeline(container, ctx) {
             </svg>
           </div>
 
-          ${renderNode("writer")}
+          ${renderNode("writer", recommendedSet)}
           <div class="pipeline-connector" aria-hidden="true">&#8594;</div>
-          ${renderNode("reviewer_dual")}
+          ${renderNode("reviewer_dual", recommendedSet)}
         </div>
       </div>
     `;

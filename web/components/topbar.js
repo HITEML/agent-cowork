@@ -8,22 +8,22 @@ function quotaBarClass(pct) {
   return "";
 }
 
+function quotaDotClass(pct) {
+  if (pct === null || pct === undefined || Number.isNaN(Number(pct))) return "quota-dot-unknown";
+  const val = Number(pct);
+  if (val <= 10) return "quota-dot-danger";
+  if (val <= 30) return "quota-dot-warn";
+  return "quota-dot-ok";
+}
+
 function formatPct(pct) {
   if (pct === null || pct === undefined || Number.isNaN(Number(pct))) return "--";
   return `${Math.round(Number(pct))}%`;
 }
 
-function buildQuotaTooltip(name, pool) {
-  if (!pool) return `${name} 额度池：暂无缓存快照，点击“刷新额度”以查询`;
-  const h5 = formatPct(pool["5h_pct"]);
-  const wk = formatPct(pool["weekly_pct"]);
-  const h5Reset = pool["5h_reset"]
-    ? `${pool["5h_reset"]}（${formatRelativeTime(pool["5h_reset"])}）`
-    : "未知";
-  const wkReset = pool["weekly_reset"]
-    ? `${pool["weekly_reset"]}（${formatRelativeTime(pool["weekly_reset"])}）`
-    : "未知";
-  return `${name} 额度池\n5h 剩余：${h5} · 重置时间：${h5Reset}\n本周剩余：${wk} · 重置时间：${wkReset}`;
+function formatResetShort(iso) {
+  if (!iso) return "重置时间未知";
+  return `重置：${formatRelativeTime(iso)}`;
 }
 
 export function openProjectModal(ctx, initialMode = "attach") {
@@ -312,6 +312,33 @@ export function openProjectModal(ctx, initialMode = "attach") {
 }
 
 export function createTopbar(container, ctx) {
+  let settingsOpen = false;
+
+  function closeSettings() {
+    if (!settingsOpen) return;
+    settingsOpen = false;
+    render();
+  }
+
+  document.addEventListener("click", (e) => {
+    if (!settingsOpen) return;
+    const anchor = container.querySelector(".settings-anchor");
+    const quotaBtn = container.querySelector("#btn-quota-capsule");
+    if (
+      anchor &&
+      !anchor.contains(e.target) &&
+      (!quotaBtn || !quotaBtn.contains(e.target))
+    ) {
+      closeSettings();
+    }
+  });
+
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && settingsOpen) {
+      closeSettings();
+    }
+  });
+
   function render() {
     const s = ctx.getState();
     const activeProject = s.activeProject;
@@ -325,7 +352,9 @@ export function createTopbar(container, ctx) {
     const routing = s.routing || (quota && quota.routing) || null;
     const feRoute = routing && routing.operator_frontend;
     const desRoute = routing && routing.designer;
-    const anyFallback = Boolean((feRoute && feRoute.fallback_used) || (desRoute && desRoute.fallback_used));
+    const anyFallback = Boolean(
+      (feRoute && feRoute.fallback_used) || (desRoute && desRoute.fallback_used)
+    );
 
     const gemini = quota && quota.gemini ? quota.gemini : null;
     const claudeGpt = quota && quota.claude_gpt ? quota.claude_gpt : null;
@@ -346,20 +375,6 @@ export function createTopbar(container, ctx) {
             ? "SSE 连接中"
             : "已断开";
 
-    const routeTooltip = [
-      feRoute
-        ? `Operator 前端编码：${feRoute.transport} / ${feRoute.model}（${feRoute.reason || "正常"}）`
-        : "Operator 前端编码：等待路由计算",
-      desRoute
-        ? `Designer 架构规划：${desRoute.transport} / ${desRoute.model}（${desRoute.reason || "正常"}）`
-        : "Designer 架构规划：等待路由计算",
-    ].join("\n");
-
-    const quotaRefreshTitle =
-      quota && quota.checked_at
-        ? `点击执行零消耗 agy usage 实时刷新额度\n上次查询：${quota.checked_at}（${quota.cached ? "缓存" : "实时"}）`
-        : "点击执行零消耗 agy usage 刷新 Antigravity 额度";
-
     const projectOptions = [];
     if (!activeProject) {
       projectOptions.push('<option value="" selected>— 尚未选择项目 —</option>');
@@ -367,7 +382,9 @@ export function createTopbar(container, ctx) {
     const seen = new Set();
     for (const p of projects) {
       seen.add(p.path);
-      const flags = [p.attached ? "已挂载" : "未挂载", p.has_git ? "Git" : ""].filter(Boolean).join(" · ");
+      const flags = [p.attached ? "已挂载" : "未挂载", p.has_git ? "Git" : ""]
+        .filter(Boolean)
+        .join(" · ");
       projectOptions.push(
         `<option value="${escapeHtml(p.path)}" ${p.path === activeProject ? "selected" : ""}>${escapeHtml(p.name)} [${escapeHtml(flags)}]</option>`
       );
@@ -380,24 +397,17 @@ export function createTopbar(container, ctx) {
     }
 
     container.innerHTML = `
+      <!-- 区域 1：品牌 + 项目选择器 + 挂载按钮 -->
       <div class="topbar-group">
         <div class="brand" title="dev-cowork 本地多 Agent 协同控制面">
           <span class="brand-mark" aria-hidden="true">dc</span>
           <span>dev-cowork</span>
         </div>
-        <span class="pill ${connPillClass}" title="全局 SSE 事件推送通道（/api/events）">
-          <span class="dot ${connStatus === "connected" ? "dot-pulse" : ""}"></span>
-          ${escapeHtml(connLabel)}
-        </span>
-      </div>
-
-      <span class="topbar-divider" aria-hidden="true"></span>
-
-      <div class="topbar-group">
-        <label class="control-label" for="topbar-project-select">项目</label>
+        <span class="topbar-divider" aria-hidden="true"></span>
         <select
           id="topbar-project-select"
           class="select project-select"
+          aria-label="切换当前活动项目"
           title="${escapeHtml(activeProject || "选择当前活动的协同项目")}"
         >
           ${projectOptions.join("")}
@@ -407,112 +417,187 @@ export function createTopbar(container, ctx) {
         </button>
       </div>
 
-      <span class="topbar-divider" aria-hidden="true"></span>
-
-      <div class="topbar-group" title="当前统筹主机（持久化至 .cowork/STATE.json）">
-        <span class="control-label">统筹</span>
-        <div class="segmented" role="group" aria-label="统筹主机切换">
-          ${["codex", "antigravity", "claude"]
-            .map(
-              (host) => `
-            <button
-              type="button"
-              class="segmented-btn ${activeLeader === host ? "active" : ""}"
-              data-leader="${host}"
-              ${!hasProject || s.patchingConfig ? "disabled" : ""}
-            >${host === "antigravity" ? "Antigravity" : host === "codex" ? "Codex" : "Claude"}</button>
-          `
-            )
-            .join("")}
-        </div>
-      </div>
-
+      <!-- 区域 2：精简额度胶囊 + 当前激活路由 -->
       <div class="topbar-group">
-        <label class="control-label" for="topbar-transport-select">Claude 通道</label>
-        <select
-          id="topbar-transport-select"
-          class="select mono"
-          style="padding:4px 8px;font-size:11.5px;"
-          title="Claude 调度通道策略（auto 自动 / agy / claude-review）"
-          ${!hasProject || s.patchingConfig ? "disabled" : ""}
+        <button
+          type="button"
+          class="quota-pill-btn"
+          id="btn-quota-capsule"
+          title="点击展开额度详情、刷新额度与模型通道设置"
         >
-          <option value="auto" ${claudeTransport === "auto" ? "selected" : ""}>auto（自动）</option>
-          <option value="agy" ${claudeTransport === "agy" ? "selected" : ""}>agy</option>
-          <option value="claude-review" ${claudeTransport === "claude-review" ? "selected" : ""}>claude-review</option>
-        </select>
-
-        <label
-          class="toggle-wrap"
-          title="当 Claude 5h 或本周额度耗尽至 0% 时，将 Operator 前端编码自动降级至 gemini-4-neon-high，而不是切到 claude-review"
-        >
-          <input
-            type="checkbox"
-            id="topbar-fallback-neon"
-            ${fallbackNeon ? "checked" : ""}
-            ${!hasProject || s.patchingConfig ? "disabled" : ""}
-          />
-          <span class="toggle-track" aria-hidden="true"></span>
-          <span>Neon 兜底</span>
-        </label>
-      </div>
-
-      <div class="topbar-right">
-        <div class="quota-cluster">
-          <div class="quota-pool" title="${escapeHtml(buildQuotaTooltip("Gemini", gemini))}">
-            <div class="quota-pool-head">
-              <span class="quota-pool-name">Gemini</span>
-              <span class="quota-pool-val" title="5h 剩余 / 本周剩余">${formatPct(gemini && gemini["5h_pct"])} / ${formatPct(gemini && gemini["weekly_pct"])}</span>
-            </div>
-            <div class="quota-bars">
-              <div class="quota-bar-track">
-                <div class="quota-bar-fill ${quotaBarClass(gemini && gemini["5h_pct"])}" style="width:${gemini && gemini["5h_pct"] != null ? Math.max(0, Math.min(100, Number(gemini["5h_pct"]))) : 0}%"></div>
-              </div>
-              <div class="quota-bar-track">
-                <div class="quota-bar-fill ${quotaBarClass(gemini && gemini["weekly_pct"])}" style="width:${gemini && gemini["weekly_pct"] != null ? Math.max(0, Math.min(100, Number(gemini["weekly_pct"]))) : 0}%"></div>
-              </div>
-            </div>
-          </div>
-
-          <div class="quota-pool" title="${escapeHtml(buildQuotaTooltip("Claude/GPT", claudeGpt))}">
-            <div class="quota-pool-head">
-              <span class="quota-pool-name">Claude/GPT</span>
-              <span class="quota-pool-val" title="5h 剩余 / 本周剩余">${formatPct(claudeGpt && claudeGpt["5h_pct"])} / ${formatPct(claudeGpt && claudeGpt["weekly_pct"])}</span>
-            </div>
-            <div class="quota-bars">
-              <div class="quota-bar-track">
-                <div class="quota-bar-fill ${quotaBarClass(claudeGpt && claudeGpt["5h_pct"])}" style="width:${claudeGpt && claudeGpt["5h_pct"] != null ? Math.max(0, Math.min(100, Number(claudeGpt["5h_pct"]))) : 0}%"></div>
-              </div>
-              <div class="quota-bar-track">
-                <div class="quota-bar-fill ${quotaBarClass(claudeGpt && claudeGpt["weekly_pct"])}" style="width:${claudeGpt && claudeGpt["weekly_pct"] != null ? Math.max(0, Math.min(100, Number(claudeGpt["weekly_pct"]))) : 0}%"></div>
-              </div>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            class="btn btn-xs"
-            id="btn-refresh-quota"
-            title="${escapeHtml(quotaRefreshTitle)}"
-            ${s.refreshingQuota ? "disabled" : ""}
-          >
-            <span class="${s.refreshingQuota ? "spin" : ""}" aria-hidden="true">&#8635;</span>
-            <span>刷新额度</span>
-          </button>
-        </div>
+          <span class="quota-mini-item">
+            <span class="dot ${quotaDotClass(gemini && gemini["5h_pct"])}"></span>
+            <span>Gemini ${formatPct(gemini && gemini["5h_pct"])}</span>
+          </span>
+          <span style="color:var(--border-strong);">|</span>
+          <span class="quota-mini-item">
+            <span class="dot ${quotaDotClass(claudeGpt && claudeGpt["5h_pct"])}"></span>
+            <span>Claude ${formatPct(claudeGpt && claudeGpt["5h_pct"])}</span>
+          </span>
+        </button>
 
         ${
           feRoute
             ? `
           <span
             class="pill ${anyFallback ? "pill-fallback" : "pill-info"}"
-            title="${escapeHtml(routeTooltip)}"
+            title="${escapeHtml(feRoute.reason || "当前前端编码生效模型")}"
           >
-            ${anyFallback ? "&#9888; 已降级：" : "路由："}
+            ${anyFallback ? "&#9888; 降级：" : "路由："}
             <span class="mono">${escapeHtml(feRoute.model)}</span>
           </span>
         `
             : ""
         }
+      </div>
+
+      <!-- 区域 3 & 4：⚙ 模型与通道设置弹出面板 + 主题 + SSE 状态 -->
+      <div class="topbar-right">
+        <div class="settings-anchor">
+          <button
+            type="button"
+            class="btn btn-sm ${settingsOpen ? "btn-primary" : ""}"
+            id="btn-toggle-settings"
+            aria-expanded="${String(settingsOpen)}"
+            aria-haspopup="true"
+            title="展开统筹主机、Claude 通道、Neon 兜底与完整额度详情"
+          >
+            &#9881; 模型与通道设置
+          </button>
+
+          ${
+            settingsOpen
+              ? `
+            <div class="settings-popover" role="dialog" aria-label="模型与通道设置面板">
+              <div class="settings-popover-head">
+                <span class="settings-popover-title">模型与通道设置</span>
+                <button type="button" class="btn btn-ghost btn-xs" id="btn-close-settings" aria-label="收起设置">&#10005;</button>
+              </div>
+
+              <div class="settings-section">
+                <span class="control-label">统筹主机（Active Leader）</span>
+                <div class="segmented" role="group" aria-label="统筹主机切换">
+                  ${["codex", "antigravity", "claude"]
+                    .map(
+                      (host) => `
+                    <button
+                      type="button"
+                      class="segmented-btn ${activeLeader === host ? "active" : ""}"
+                      style="flex:1;"
+                      data-leader="${host}"
+                      ${!hasProject || s.patchingConfig ? "disabled" : ""}
+                    >${host === "antigravity" ? "Antigravity" : host === "codex" ? "Codex" : "Claude"}</button>
+                  `
+                    )
+                    .join("")}
+                </div>
+              </div>
+
+              <div class="settings-section">
+                <label class="control-label" for="popover-transport-select">Claude 调度通道</label>
+                <select
+                  id="popover-transport-select"
+                  class="select mono"
+                  ${!hasProject || s.patchingConfig ? "disabled" : ""}
+                >
+                  <option value="auto" ${claudeTransport === "auto" ? "selected" : ""}>auto（自动：订阅优先，0% 时自动兜底）</option>
+                  <option value="agy" ${claudeTransport === "agy" ? "selected" : ""}>agy（仅使用 Antigravity 订阅）</option>
+                  <option value="claude-review" ${claudeTransport === "claude-review" ? "selected" : ""}>claude-review（直连原生 claude 通道）</option>
+                </select>
+              </div>
+
+              <div class="settings-section">
+                <label class="toggle-wrap" style="justify-content:space-between;">
+                  <span>
+                    <strong>Neon 前端兜底</strong>
+                    <span class="checkbox-hint">Claude 额度归零时，前端编码切至 gemini-4-neon-high</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    id="popover-fallback-neon"
+                    ${fallbackNeon ? "checked" : ""}
+                    ${!hasProject || s.patchingConfig ? "disabled" : ""}
+                  />
+                  <span class="toggle-track" aria-hidden="true"></span>
+                </label>
+              </div>
+
+              <div class="settings-section">
+                <div class="settings-section-head">
+                  <span class="control-label">Antigravity 额度（5h / 本周）</span>
+                  <button
+                    type="button"
+                    class="btn btn-xs"
+                    id="btn-refresh-quota"
+                    title="执行零消耗 agy usage 刷新最新额度"
+                    ${s.refreshingQuota ? "disabled" : ""}
+                  >
+                    <span class="${s.refreshingQuota ? "spin" : ""}" aria-hidden="true">&#8635;</span>
+                    <span>刷新额度</span>
+                  </button>
+                </div>
+
+                <div class="settings-quota-grid">
+                  <div class="settings-quota-card">
+                    <div class="quota-pool-head">
+                      <span class="quota-pool-name">Gemini</span>
+                      <span class="quota-pool-val">${formatPct(gemini && gemini["5h_pct"])} / ${formatPct(gemini && gemini["weekly_pct"])}</span>
+                    </div>
+                    <div class="quota-bars">
+                      <div class="quota-bar-track" title="5h 剩余">
+                        <div class="quota-bar-fill ${quotaBarClass(gemini && gemini["5h_pct"])}" style="width:${gemini && gemini["5h_pct"] != null ? Math.max(0, Math.min(100, Number(gemini["5h_pct"]))) : 0}%"></div>
+                      </div>
+                      <div class="quota-bar-track" title="本周剩余">
+                        <div class="quota-bar-fill ${quotaBarClass(gemini && gemini["weekly_pct"])}" style="width:${gemini && gemini["weekly_pct"] != null ? Math.max(0, Math.min(100, Number(gemini["weekly_pct"]))) : 0}%"></div>
+                      </div>
+                    </div>
+                    <div class="settings-quota-reset">5h ${escapeHtml(formatResetShort(gemini && gemini["5h_reset"]))}</div>
+                  </div>
+
+                  <div class="settings-quota-card">
+                    <div class="quota-pool-head">
+                      <span class="quota-pool-name">Claude/GPT</span>
+                      <span class="quota-pool-val">${formatPct(claudeGpt && claudeGpt["5h_pct"])} / ${formatPct(claudeGpt && claudeGpt["weekly_pct"])}</span>
+                    </div>
+                    <div class="quota-bars">
+                      <div class="quota-bar-track" title="5h 剩余">
+                        <div class="quota-bar-fill ${quotaBarClass(claudeGpt && claudeGpt["5h_pct"])}" style="width:${claudeGpt && claudeGpt["5h_pct"] != null ? Math.max(0, Math.min(100, Number(claudeGpt["5h_pct"]))) : 0}%"></div>
+                      </div>
+                      <div class="quota-bar-track" title="本周剩余">
+                        <div class="quota-bar-fill ${quotaBarClass(claudeGpt && claudeGpt["weekly_pct"])}" style="width:${claudeGpt && claudeGpt["weekly_pct"] != null ? Math.max(0, Math.min(100, Number(claudeGpt["weekly_pct"]))) : 0}%"></div>
+                      </div>
+                    </div>
+                    <div class="settings-quota-reset">5h ${escapeHtml(formatResetShort(claudeGpt && claudeGpt["5h_reset"]))}</div>
+                  </div>
+                </div>
+              </div>
+
+              ${
+                feRoute || desRoute
+                  ? `
+                <div class="settings-section">
+                  <span class="control-label">当前自动路由结果</span>
+                  <div class="settings-route-list">
+                    ${
+                      desRoute
+                        ? `<div class="settings-route-row"><span>Designer 架构</span><span class="mono">${escapeHtml(desRoute.model)} (${escapeHtml(desRoute.transport)})</span></div>`
+                        : ""
+                    }
+                    ${
+                      feRoute
+                        ? `<div class="settings-route-row"><span>Operator 前端</span><span class="mono">${escapeHtml(feRoute.model)} (${escapeHtml(feRoute.transport)})</span></div>`
+                        : ""
+                    }
+                  </div>
+                </div>
+              `
+                  : ""
+              }
+            </div>
+          `
+              : ""
+          }
+        </div>
 
         <button
           type="button"
@@ -523,10 +608,15 @@ export function createTopbar(container, ctx) {
         >
           ${s.theme === "dark" ? "&#9728; 亮色" : "&#9790; 暗色"}
         </button>
+
+        <span class="pill ${connPillClass}" title="全局 SSE 事件推送通道（/api/events）">
+          <span class="dot ${connStatus === "connected" ? "dot-pulse" : ""}"></span>
+          ${escapeHtml(connLabel)}
+        </span>
       </div>
     `;
 
-    // 绑定交互事件
+    // 绑定事件
     const projectSelect = container.querySelector("#topbar-project-select");
     if (projectSelect) {
       projectSelect.addEventListener("change", () => {
@@ -537,10 +627,19 @@ export function createTopbar(container, ctx) {
       });
     }
 
-    const attachBtn = container.querySelector("#btn-open-attach");
-    if (attachBtn) {
-      attachBtn.addEventListener("click", () => openProjectModal(ctx, "attach"));
-    }
+    container.querySelector("#btn-open-attach")?.addEventListener("click", () => {
+      settingsOpen = false;
+      render();
+      openProjectModal(ctx, "attach");
+    });
+
+    const toggleSettings = () => {
+      settingsOpen = !settingsOpen;
+      render();
+    };
+    container.querySelector("#btn-toggle-settings")?.addEventListener("click", toggleSettings);
+    container.querySelector("#btn-quota-capsule")?.addEventListener("click", toggleSettings);
+    container.querySelector("#btn-close-settings")?.addEventListener("click", closeSettings);
 
     container.querySelectorAll("[data-leader]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -551,36 +650,24 @@ export function createTopbar(container, ctx) {
       });
     });
 
-    const transportSel = container.querySelector("#topbar-transport-select");
-    if (transportSel) {
-      transportSel.addEventListener("change", () => {
-        const val = transportSel.value;
-        if (val && val !== claudeTransport) {
-          ctx.actions.patchConfig({ claude_transport: val });
-        }
-      });
-    }
+    container.querySelector("#popover-transport-select")?.addEventListener("change", (e) => {
+      const val = e.target.value;
+      if (val && val !== claudeTransport) {
+        ctx.actions.patchConfig({ claude_transport: val });
+      }
+    });
 
-    const fallbackInput = container.querySelector("#topbar-fallback-neon");
-    if (fallbackInput) {
-      fallbackInput.addEventListener("change", () => {
-        ctx.actions.patchConfig({ frontend_fallback_neon: fallbackInput.checked });
-      });
-    }
+    container.querySelector("#popover-fallback-neon")?.addEventListener("change", (e) => {
+      ctx.actions.patchConfig({ frontend_fallback_neon: Boolean(e.target.checked) });
+    });
 
-    const refreshQuotaBtn = container.querySelector("#btn-refresh-quota");
-    if (refreshQuotaBtn) {
-      refreshQuotaBtn.addEventListener("click", () => {
-        ctx.actions.refreshQuota(true);
-      });
-    }
+    container.querySelector("#btn-refresh-quota")?.addEventListener("click", () => {
+      ctx.actions.refreshQuota(true);
+    });
 
-    const themeBtn = container.querySelector("#btn-toggle-theme");
-    if (themeBtn) {
-      themeBtn.addEventListener("click", () => {
-        ctx.actions.toggleTheme();
-      });
-    }
+    container.querySelector("#btn-toggle-theme")?.addEventListener("click", () => {
+      ctx.actions.toggleTheme();
+    });
   }
 
   return { render };
