@@ -1,12 +1,12 @@
 # Agent Cowork 通用多 Agent 协同平台技术规范
 
-文档编号：AC-SPEC-001｜版本：1.2｜日期：2026-12-05
+文档编号：AC-SPEC-001｜版本：1.3｜日期：2026-12-06
 
-状态：ADR-001～020 全部已批准；本规范为正式架构基线，开发实施仍待逐阶段授权。仓库：https://github.com/HITEML/agent-cowork
+状态：ADR-001～028（含 ADR-013-R1）全部已批准；本规范为正式架构基线，开发实施仍待逐阶段授权。仓库：https://github.com/HITEML/agent-cowork
 
 ## 0. 适用范围与约束
 
-本规范基于已批准的 Hybrid Leader、DAG、Distributed 以及 ADR-001～020。新增用户明确需求：类似 DaVinci Resolve Fusion 的节点式自定义工作流图形编辑器（Workflow Studio）。本文件是设计与验收规范，不代表功能已实现。本次仅修订并提交两份架构文档；未授权开发实施、执行测试、安装依赖或使用模型额度。源码基线来自此前只读检查，实施前须锁定实际 commit 并复核。
+本规范基于已批准的 Hybrid Leader、DAG、Distributed 以及 ADR-001～028（含 ADR-013-R1）。新增用户明确需求：类似 DaVinci Resolve Fusion 的节点式自定义工作流图形编辑器（Workflow Studio）。本文件是设计与验收规范，不代表功能已实现。本次仅修订并提交两份架构文档；未授权开发实施、执行测试、安装依赖或使用模型额度。源码基线来自此前只读检查，实施前须锁定实际 commit 并复核。
 
 规范关键词：MUST（必须）、SHOULD（建议）、MAY（可选）。凡新增依赖、技术参数、实现次序未获单独批准者均为提案；详细实施须经用户审核。默认严格审核：先计划、后执行；遇到问题或关键决策立即停止受影响任务并请示；持续放行时在明确授权范围内自主决策，超范围或不可逆操作仍需审批。
 
@@ -16,7 +16,7 @@ MUST：提供一个跨科研、工程研发、论文写作、文书编辑的本�
 
 MUST：同一控制面是运行状态权威源；前端与宿主不得自行绕过控制面派发受控任务。用户直接在宿主自行运行的外部任务不属于平台强制控制范围，应明确标注。
 
-MUST：产品差异化为可视化多节点编排、实时动态执行监控及目标驱动闭环优化。用户能够观察真实的任务派发、并行执行、工件流转、审查、返工、审批和停止原因；不得用模拟动画冒充真实执行。核心平台自主研发，同类项目仅作为公开架构及产品设计参考。
+MUST：产品差异化为可视化多节点编排、实时动态执行监控及目标驱动闭环优化。用户能够观察真实的任务派发、并行执行、工件流转、审查、返工、审批和停止原因；不得用模拟动画冒充真实执行。核心平台自主研发；同类项目默认仅作设计参考，底层非核心组件仅按 ADR-013-R1/021 的独立批准例外准入。
 
 非目标（首期）：自行开发基础大模型或通用编码 Agent、企业多租户、Kubernetes/微服务、高可用多 Master、未经批准的物理设备操作、绕过供应商额度或使用条款、让 LLM 自主修改安全规则。
 
@@ -39,7 +39,7 @@ ADR-011（已批准）：Workflow Studio 采用独立前端子模块；候选 Re
 
 ADR-012（已批准）：节点编辑器的布局数据与执行语义分离；定义发布后不可变，运行时锁定 workflow version + semantic hash；纯布局编辑不改变执行语义，也不触发重新授权。逻辑、角色、权限、输入数据、模型策略、预算或验收变更按影响重新审批。
 
-ADR-013（已批准）：自主研发与开源合规。保留自研 DAG、控制面、适配器及工作流协议；不 Fork、复制或移植同类 Agent 平台的核心代码。参考公开设计思想与官方接口，自主实现。通用基础组件须独立进行许可证及传递依赖审查；此前 ADR-011 的 React Flow 候选方案不变。
+ADR-013（已批准，经 ADR-013-R1 修订）：自主研发与开源合规。控制面、DAG、工作流协议、循环控制器、审批权限、工件证据链及 Workflow Studio 自研，不 Fork、复制或移植同类平台核心代码。底层适配器由本项目掌握接口、策略及执行权威；独立通信、会话、传输等非核心模块可依 ADR-013-R1/021 单独审查与批准后复用。通用依赖仍需许可证及传递依赖审查，ADR-011 不变。
 
 ADR-014（已批准）：动态可视化优先。Fusion 式节点画布、动态节点状态、任务/工件连线、实时日志及审批状态为核心产品需求；PR-008 必须完成真实后端事件驱动的最小纵向切片（使用 Mock Worker，不冒充真实模型）。
 
@@ -57,6 +57,26 @@ ADR-020（已批准）：双闭环可视化与消融实验。Workflow Studio 显
 
 审核选择：nesting=recursive；escalation=manual；version_retention=verified；convergence=hybrid。以上为 v1.2 权威实现方向；此前两层嵌套及自动升级的建议不适用。
 
+ADR-013-R1（已批准）：有限第三方基础设施复用例外。允许 module 粒度，即经独立许可证、传递依赖、安全、接口及用户批准后复用完整的独立底层模块，也允许更小粒度；不构成具体模块准入或复制授权。不得引入另一套调度、业务状态权威、审批、预算、反馈控制、证据链或工作流核心。复用件须可隔离、替换、停用，并保留来源、版本、许可证及修改记录。
+
+ADR-021（已批准）：第三方组件准入采用模块/符号白名单，固定 Git commit、原始及修改后 SHA-256、许可证与 NOTICE、传递依赖清单、用途、安全审查、用户批准及更新/回滚记录；未经批准不扩大边界，不自动追踪 main。
+
+ADR-022（已批准）：原生 Agent 会话适配器。native-first，优先供应商允许的官方 CLI/API，终端工作台仅经独立准入后作为可选后备；统一会话绑定、输入所有权、投递回执与未知状态协调，不能获得控制面权威。
+
+ADR-023（已批准）：ARIS 受控能力集成。controlled 优先，将领域 Skills 映射为经审批的节点/模板及验证规则，独立固定版本；Controller 唯一派发与验收，禁止 ARIS 自主启动额外循环、命令或模型调用。保留外部原生模式扩展接口，不在本期受控产品中执行原生黑盒。
+
+ADR-024（已批准）：Academic 与 Research 技术解耦、独立加载和维护，以声明式 Research Cowork Bundle 组合发行；共享冻结科研证据契约，不另建调度器或状态权威。
+
+ADR-025（已批准）：科研证据图谱采用 SQLite 关系表与边表，绑定不可变工件、论断、实验、文献、指标及版本，支持定向失效、重新验证与影响分析。不引入独立图数据库。
+
+ADR-026（已批准）：科研双闭环领域约束沿用 ADR-016～020 的 recursive/manual/verified/hybrid 及祖先预算规则；冻结证据，隔离验证集与最终测试集，正文角色不得改写冻结实验指标；跨层升级仍必须人工批准。
+
+ADR-027（已批准）：领域能力独立安装、版本兼容、组合发行及缺失可选适配器时明确降级；商业许可、价格、支付渠道、发布及销售尚未批准。
+
+ADR-028（已批准）：科研伦理、数据授权及第三方服务合规。不得伪造实验、指标、引文或来源，不绕过供应商额度/授权；遵守数据保密与学术诚信，最终论文/对外交付由用户审批。
+
+v1.3 审核选择：reuse=module；host=native-first；evidence=sqlite；aris=controlled；research=combine；action=docs-only。ADR-013-R1、ADR-021～028 全部批准，无暂未批准 ADR。仅更新两份架构文档；模块复制、依赖引入、测试、开发和发行须另行批准。
+
 ## 3. 现有仓库与迁移原则
 
 此前检查识别：server/runner.py 的 JobManager 使用进程内 _jobs、线程与 SSE 环形日志；app.py lifespan 退出时 cancel_all；state.py 使用项目级锁、原子 JSON 写入、固定角色/阶段；Strategy A 通过提示词注入模型路由；现有四个 MCP server、六个 Skill、工程工件模板与服务端测试可复用。
@@ -65,9 +85,24 @@ ADR-020（已批准）：双闭环可视化与消融实验。Workflow Studio 显
 
 ### 3.1 自研边界与第三方合规（ADR-013）
 
-同类项目仅用于功能、架构及交互设计对照，不直接 Fork、复制其源码、素材或提示词，不以改名方式规避许可证。可依官方文档独立实现 CLI/MCP 协议；React Flow 等通用基础依赖仍可在技术验证与许可证审查通过后使用。MIT、BSD、Apache-2.0 优先考虑，履行版权、许可及 NOTICE（如适用）义务；MPL、LGPL、GPL、AGPL、SSPL、BSL 等须按具体版本、链接/集成和分发方式单独审查，默认不直接集成 GPL/AGPL 核心代码；无明确许可不得复制。此策略是项目准入规则，不是对许可证法律效力的概括。
+同类项目默认仅用于功能、架构及交互设计对照，不直接 Fork 或复制核心源码、素材、提示词；ADR-013-R1/021 允许单独批准的非核心底层完整模块或更小组件例外，不以改名方式规避许可证。可依官方文档独立实现 CLI/MCP 协议；React Flow 等通用基础依赖仍可在技术验证与许可证审查通过后使用。MIT、BSD、Apache-2.0 优先考虑，履行版权、许可及 NOTICE（如适用）义务；MPL、LGPL、GPL、AGPL、SSPL、BSL 等须按具体版本、链接/集成和分发方式单独审查，默认不直接集成 GPL/AGPL 核心代码；无明确许可不得复制。此策略是项目准入规则，不是对许可证法律效力的概括。
 
-PR-001 记录现有许可及依赖清单；新增依赖在引入前记录来源、版本、许可证、传递依赖、用途、分发义务及批准依据，优先保留锁文件和可复核清单。候选许可证不等于自动批准。ARIS 等领域工作流的接入须遵循该边界：可参考设计或通过获准的外部接口调用；第三方 Skills 的直接复用须单独许可与授权审核，不复制同类平台核心代码。发现冲突暂停受影响工作并提交用户决策。项目自身许可证与对外分发策略如尚未明确，不在本次文档更新中代为选择。
+PR-001 记录现有许可及依赖清单；新增依赖在引入前记录来源、版本、许可证、传递依赖、用途、分发义务及批准依据，优先保留锁文件和可复核清单。候选许可证不等于自动批准。ARIS 等领域工作流的接入须遵循该边界：可参考设计或通过获准的外部接口调用；第三方 Skills 的直接复用须单独许可与授权审核，不复制同类平台核心代码；非核心模块仅在 ADR-013-R1/021 单独批准后引入。发现冲突暂停受影响工作并提交用户决策。项目自身许可证与对外分发策略如尚未明确，不在本次文档更新中代为选择。
+
+### 3.2 SuperARIS 复用边界与供应链（ADR-013-R1/021）
+
+SuperARIS 和 ARIS 主仓库采用 MIT；许可仅覆盖其授权内容，不自动涵盖外部宿主、模型服务、数据或传递依赖。SuperARIS NOTICE 与 docs/DEPENDENCIES.md 的 ARIS pin 不一致（2901234ad2954cd2388ced8d3aed2ed9de42803a 与 8f493923f28c3f991dcca1287db97aa780d0969b）；已审查 dependencies.py 的实际 ARIS_COMMIT 为后者。该值只是调查证据，不是 Agent Cowork 已冻结版本；实施前必须锁定实际提交与内容哈希并重验。不得将树 SHA 当成 commit SHA。
+
+| 候选来源 | 可评估范围 | 当前准入 |
+|---|---|---|
+| transport.py | Unix Socket / Windows Named Pipe | 完整独立模块或子集，待审核 |
+| delivery.py | 原生输入解析、通知辅助 | 独立子模块优先，整模块须证明剥离状态/投递控制耦合并另批 |
+| platform.py、client.py | 文件锁、进程、宿主通信辅助 | 待源码与传递依赖审核 |
+| dependencies.py | 固定依赖获取、归档验证 | 完整独立模块或子集，待审核；禁止隐式下载 |
+| receiver.py | 会话身份及持久接收思想 | 默认自研；任何可分离非核心模块须单独批准 |
+| tasks.py、state.py、runtime.py、bridge.py、board.py | 状态、调度、协作、界面 | 不直接引入 |
+ 
+module 是允许审查的最大粒度，不是整仓库或上述任一模块已批准复制。引入前须登记 upstream/path/commit、允许模块或符号、原始与修改后 hash、许可证/版权/NOTICE、依赖闭包、用途、风险、批准引用、版本及回滚路径；拟用 third_party/superaris、licenses、THIRD_PARTY_NOTICES 与 SBOM 等隔离位置（实际目录 PR-001/002 冻结）。修改后的模块保留来源及改动记录，由自研 Adapter 包装，不可访问权威数据库写接口或自发派工。移除第三方组件后 Core 必须可独立运行。Herdr、Orca、Rex、Codex、Claude Code、Antigravity 等各自的代码/分发许可、接口、服务条款与认证须分别审查；MathRSI 不在当前授权内。
 
 ## 4. 总体架构
 
@@ -343,6 +378,16 @@ Agent Registry 分离 role、agent_profile、model_id、transport、worker_id、
 
 上下文分层：平台政策、项目稳定规则、当前工作流、任务专用材料、按需历史检索。保留 Strategy A 增量注入思想，但只有在宿主会话及前缀有效时才能依赖增量；新会话或 Leader 切换重新载入完整必要约束。系统级权限始终由 Controller/Worker 强制执行。
 
+### 8.1 Native Session Adapter（ADR-022）
+
+保留统一 Adapter 契约，新增可选能力 inspect_session、inspect_input、acquire_input、release_input、deliver、inspect_receipt；不要求无交互 API 支持终端输入。优先结构化官方接口，终端解析只作兼容后备，不能作为可信权限凭证；无法可靠隔离并发输入时默认通知/人工确认，不能承诺消除所有竞争条件。原生身份、输入权与任务租约由 Controller/Worker 验证，适配器只执行授权任务并提交证据。
+
+候选 SessionBinding 字段：binding_id、project_id、worker_id、adapter_id、host/runtime_id/native_session_id/process_incarnation、auth_profile_ref（仅本地引用）、ownership_mode/version/approval_ref、scope_hash、attempt_id、lease_id、fencing_token、state。DeliveryReceipt：attempt_id、delivery_sequence、payload_hash、binding_id、ownership_version、native_receipt、delivery_state、observed_at、evidence_refs；具体 schema 在 PR-002 冻结。凭证不得包含密钥或完整认证环境。
+
+输入默认 HUMAN_OWNED；明确授权且独占能力经验证才进入 AUTOMATION_OWNED；执行前再次检查身份、输入、租约、fencing token、授权版本和撤销状态。用户草稿、接管、状态不明、客户端忙或会话变化时不得自动发送；必要时仅通知。会话控制权与投递生命周期分别建模（DELIVERING、CONFIRMED、UNKNOWN、BLOCKED）；投递确认不等于任务验收。用户撤销或租约失效停止新增副作用，已提交外部操作按协调规则处理。
+
+持久 Outbox 绑定 attempt_id + delivery_sequence 幂等键、消息 hash 与授权；崩溃/回执丢失先 inspect_receipt/reconcile，未知状态暂停并请求核查，不盲目重试。数据库事务不能与任意外部 CLI 提交原子化，不保证普适 exactly-once；不得将未知伪造为未发送或成功。接收器只报告观察到的状态及工件，由 Controller 判定验收、下一步与预算，不另建权威任务账本。
+
 ## 9. 持久化、事件与工件
 
 建议表：projects、workflow_definitions、workflow_runs、tasks、task_dependencies、attempts、leases、agents、workers、artifacts、artifact_links、approvals、events、outbox、usage_records、review_findings、resource_reservations。使用外键、唯一键、状态版本号、UTC 时间；Task 唯一键为 run_id/scope_path/iteration_path/node_id（旧单环映射至根作用域）；新增 loop_definitions、loop_runs、iterations、escalation_requests、evaluation_results、convergence_states 或等价持久化结构，具体 schema 待 PR-002/003 冻结；Attempt 唯一键为 task_id/attempt_number。事件与状态同事务提交；SSE 以事件序号续读，保留期限内可重放；超过保留期提供快照+游标，不假装历史完整。
@@ -387,6 +432,22 @@ Artifact 是不可变内容版本：artifact_id、media_type、schema_ref、sha2
 
 插件 manifest 声明 id、version、schema compatibility、roles、node_types、workflows、artifact_schemas、validators、skills、permissions。工程首个迁移插件：原五角色七阶段、API 契约、并行前后端、Writer、独立双审；保留旧 fast-track。科研：ARIS 作为受控适配/插件，文献、假设、实验协议、数据与代码版本、种子、指标和复现证据。论文：GPT/Claude 规划、Codex 数据图表/LaTeX、Gemini 仅自然语言正文、GPT+Claude 审稿、引文/论点-证据映射、编译、最终审批。文书：源材料、事实核验、写作风格、草稿、原文差异、DOCX/PDF 格式验证与交付。新领域插件不允许更改核心调度器或默认提升权限。
 
+### 13.1 Research Cowork 产品组合（ADR-023/024/027）
+
+Research 负责文献、假设、实验协议、数据/代码版本、种子、复现、指标；Academic 负责框架、LaTeX、图表排版、自然语言正文、论断/引文映射、独立审稿与交付。两者可独立加载，通过共享版本化 Research Evidence Contract 交换冻结工件；Academic 不写入冻结 Research 结果，发现问题提交 Finding 和反馈请求。Research Cowork 仅是声明式 bundle，而非新核心或第二状态系统；bundle manifest 声明 id/version/core compatibility/plugin versions/workflows/optional adapters/permission inheritance，不能覆盖 Core 权限。可选适配器缺失时明确降级；若缺少必要验证能力则阻断受控交付。目录与字段为候选，PR-002/015/016 冻结。独立发行能力不意味着已决定项目许可证、收费、销售或发布。
+
+ARIS adapter 以固定已审查版本或用户显式本地 checkout 接入，运行快照绑定 commit 与 Skill 内容 hash；更新需审查，不运行中更新、不隐式下载或执行未批准命令。候选映射：idea-discovery→问题与假设；research-pipeline→模板；experiment-plan→实验规划；experiment-bridge→执行与取证；analyze-results→分析；auto-review-loop→审查建议；paper-writing→论文模板。名称、依赖及输入输出在 PR-016 核验，第三方 Skills 直接复用另行授权。ARIS 原生循环仅转为结构化建议，Controller 校验权限、预算、DAG、反馈及审批后才派发。保留外部原生模式扩展接口，不宣称受控保证等价，当前不实施原生兼容模式。
+
+### 13.2 科研证据图谱（ADR-025）
+
+利用 SQLite WAL 关系表及边表，Controller 唯一写入，不引入图数据库。候选实体：ResearchQuestion、Hypothesis、ExperimentSpec、DatasetVersion（含划分与授权）、CodeRevision、ExperimentRun（含配置/种子/环境/日志）、MetricResult（含定义及计算协议）、FigureArtifact、LiteratureEvidence（含文献版本及原文定位）、Claim、Finding、ValidationRecord。实体关联不可变 artifact_id/hash、来源、版本及验证状态；边类型 supports、contradicts、derived_from、generated_by、validates、invalidates、supersedes，记录来源、时间、证据与验证状态。AI 生成关系初始为候选，不能自证为真。具体 schema 与索引按 PR-002/003 契约及 PR-015/016 领域实现冻结。
+
+实验或文献变更产生新版本，不覆盖历史。根据类型化边、工件血缘与输入 hash 识别受影响图表、表格、论断及章节，标记失效并经控制面定向重验/返工；未受影响工件仅在复用条件成立时保留，旧审批不得自动继承。文献不必关联实验；允许多对多、独立证据及反证。缺失证据/验证失败阻断相关硬门禁。风电区间预测（CRPS、IS、PICP、PINAW 等）仅作获授权验收候选，不使用虚构结果。
+
+### 13.3 科研领域双闭环及伦理（ADR-026/028）
+
+科研规划 GPT/Claude；实验与代码、LaTeX/图表 Codex；Gemini 仅自然语言正文；GPT+Claude 同一冻结快照独立双审；确定性 Validator 真实执行测试、指标/引用检查及编译。模型版本和可用性经 Registry 验证。内环覆盖文献、代码、实验、LaTeX、正文及 Finding 复核；外环验证科研目标、实验协议、科学论断和交付一致性。沿用 ADR-016～020 全部机制：递归有界、人工跨层升级（持续放行不得代批）、verified、hybrid、祖先资源上限、定向返工及事件回放。证据冻结后正文角色不得改指标；验证集反馈优化与最终测试集隔离，不以测试集反复调参。未过硬门禁或无证据不得宣称达标。数据/文献/成果归属、保密、模型供应商商用/自动化与认证条款按场景审查；不伪造实验、引文、日志或科研结论，不擅自提交论文、对外披露或发布。最终由用户验收。
+
 ## 14. API 与可观测性
 
 保留现有 /api/；v2 增加项目与工作流草稿 CRUD、validate、publish、versions、runs/create/pause/resume/cancel、task/attempt 查看与授权 retry、approvals/decision、workers/register/heartbeat/claim、attempts/complete、artifacts/upload/download、resources、usage、events SSE。所有写请求有认证、授权、版本冲突检测或幂等键。设计 API 精确路由、错误码和 JSON Schema 随 PR-002 冻结。编辑器调用同一 validate/publish API，禁止前端另建执行引擎。日志关联 project_id/run_id/task_id/attempt_id/worker_id；SSE 支持 Last-Event-ID 或等效游标；错误包含可定位 node_id 和结构化 code。
@@ -407,11 +468,22 @@ AC-DLC-01：单根外环、多独立串行/并行内环以及超过两层的有�
 
 建议实验任务集为工程 20、科研 10、论文 10、文书 10，共 50 项；建议相对 B 的目标为验收率提高 5 个百分点、单位验收成果 Token 降低 15%、全局返工降低 25%、缺陷遗漏率不增加、耗时不显著恶化、验收测试中无安全权限回归。上述数量与目标为研发建议，需在 PR-001 基线及具体实验授权阶段确认，并非实测收益或已冻结发布指标。若质量与成本无法同时改善，报告 Pareto 权衡，不放宽验收标准、不隐瞒失败或成本。
 
+### 15.2 v1.3 集成、科研及组合发行专项验收
+
+| ID | 验收要求 |
+|---|---|
+| AC-INT-01～04 | 来源/许可可追溯；无未经批准核心复用；移除第三方仍可运行 Core；ARIS 不绕过控制面 |
+| AC-SES-01～05 | 草稿不自动投递；接管撤销；会话身份变化识别；未知投递不盲重试；租约失效停止新增副作用 |
+| AC-RES-01～06 | 实验溯源；证据影响分析；有效工件复用；正文不得改冻结指标；测试集隔离；跨层反馈人工审批 |
+| AC-BND-01～03 | 两插件独立加载；组合不提升权限；可选 Adapter 缺失明确降级 |
+
+覆盖权限绕过、重复提交、误验收、未授权传输等已知风险，测试范围内不得出现此类缺陷；不承诺绝对安全。新增科研对照组：原生 ARIS、SuperARIS+ARIS、Cowork+ARIS 单闭环、Cowork+ARIS 双闭环与证据追溯；统一输入、模型、预算及外部验收，报告人工干预及功能覆盖差异、验收率、缺陷遗漏、引文核验、复现、单位成果 Token/成本、时间、全局返工和有效复用率。该对照补充而不替代 15.1，参数待实验审批；无实测收益声明。
+
 ## 16. 架构审核结论与待实施授权
 
 ADR-011（已批准）：前端编辑器候选栈（React/TypeScript/React Flow/Vite）与独立静态构建策略；具体依赖版本及构建兼容性仍需技术验证，实施须单独授权。
 
-ADR-012（已批准）：执行语义与布局分离、不可变发布版本，以及最小 GUI 纵向切片提前至内核验收阶段。其他示例参数和初期测试阈值须基线后确认。ADR-001～016 全部已批准（含 ADR-013 自主研发与开源合规、ADR-014 动态可视化、ADR-015 事件驱动动画与回放、ADR-016 闭环负反馈）。ADR-017～020 及 recursive/manual/verified/hybrid 四项详细实现方向已批准，ADR-001～020 全部通过审核。本次仅授权将本规范及配套开发任务书更新至 1.2 并提交至 main 分支；PR-001 及后续开发实施、安装依赖、运行测试、其他 Git 写入及真实模型支出均未授权。
+ADR-012（已批准）：执行语义与布局分离、不可变发布版本，以及最小 GUI 纵向切片提前至内核验收阶段。ADR-001～020（含 recursive/manual/verified/hybrid）保留，ADR-013 按 ADR-013-R1 有限修订，ADR-021～028 全部已批准。v1.3 权威选择 module/native-first/sqlite/controlled/combine；不改变 ADR-018 人工跨层升级等安全约束。本次仅授权将 TECHNICAL_SPEC.md 与 DEVELOPMENT_TASKBOOK.md 更新至 1.3 并提交 main；PR-001 及后续开发、代码复制、依赖安装、测试、其他仓库写入和实际模型支出、商业发布/销售均未授权。具体模块白名单、宿主及服务条款、ARIS 最终 pin、字段/目录和性能阈值仍须逐项审查。
 
 ## 参考资料
 
@@ -421,3 +493,6 @@ ADR-012（已批准）：执行语义与布局分离、不可变发布版本，�
 [4] Blackmagic Design Fusion 工作流：https://www.blackmagicdesign.com/products/davinciresolve/fusion
 [5] Rete.js 备选图编辑框架：https://retejs.org/docs/ （含图处理引擎；本项目仍以自研 Python DAG 为权威）
 [6] 现有仓库：https://github.com/HITEML/agent-cowork
+[7] SuperARIS 官方仓库及 MIT/NOTICE：https://github.com/wanshuiyin/SuperARIS
+[8] SuperARIS 依赖与结果接收：https://github.com/wanshuiyin/SuperARIS/blob/main/docs/DEPENDENCIES.md ；https://github.com/wanshuiyin/SuperARIS/blob/main/docs/RESULTS_AND_MEMORY.md
+[9] ARIS：https://github.com/wanshuiyin/Auto-claude-code-research-in-sleep
