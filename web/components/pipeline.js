@@ -1,5 +1,5 @@
 import { escapeHtml } from "../markdown.js";
-import { openProjectModal } from "./topbar.js";
+import { EFFORT_OPTIONS, getDatalistIdForRole, openProjectModal } from "./topbar.js";
 
 const ROLE_META = {
   leader: {
@@ -103,6 +103,15 @@ function statusPillClass(status) {
     default:
       return "pill-idle";
   }
+}
+
+function getStageModelsMap(state) {
+  return (
+    (state.coworkState && state.coworkState.stage_models) ||
+    (state.modelsMeta && state.modelsMeta.stage_models) ||
+    (state.modelsMeta && state.modelsMeta.default_stage_models) ||
+    {}
+  );
 }
 
 /**
@@ -220,20 +229,21 @@ export function computeRecommendation(state) {
   };
 }
 
-function getEffectiveRouteInfo(role, coworkState, routing) {
+function getEffectiveRouteInfo(role, coworkState, routing, stageModels) {
+  const sm = stageModels && stageModels[role];
   if (role === "leader") {
     return {
-      transport: "leader-host",
-      model: (coworkState && coworkState.active_leader) || "codex",
+      transport: (coworkState && coworkState.active_leader) || "codex",
+      model: (sm && sm.model) || (coworkState && coworkState.active_leader) || "codex",
       fallback: false,
-      reason: "来自 STATE.json 的当前统筹主机",
+      reason: "来自 STATE.json 的当前统筹主机与模型",
     };
   }
   if (role === "designer") {
     const r = routing && routing.designer;
     return {
       transport: (r && r.transport) || "antigravity-exec",
-      model: (r && r.model) || "claude-opus-5-5-high",
+      model: (sm && sm.model) || (r && r.model) || "claude-opus-5-5-high",
       fallback: Boolean(r && r.fallback_used),
       reason: (r && r.reason) || "",
     };
@@ -242,7 +252,7 @@ function getEffectiveRouteInfo(role, coworkState, routing) {
     const r = routing && routing.operator_frontend;
     return {
       transport: (r && r.transport) || "antigravity-exec",
-      model: (r && r.model) || "claude-opus-5-5-high",
+      model: (r && r.fallback_used ? r.model : (sm && sm.model) || (r && r.model)) || "claude-opus-5-5-high",
       fallback: Boolean(r && r.fallback_used),
       reason: (r && r.reason) || "",
     };
@@ -250,7 +260,7 @@ function getEffectiveRouteInfo(role, coworkState, routing) {
   if (role === "operator_backend") {
     return {
       transport: "codex-exec",
-      model: "workspace-write",
+      model: (sm && sm.model) || "gpt-5.3-codex",
       fallback: false,
       reason: "Codex 后端编码与测试轨道",
     };
@@ -258,17 +268,20 @@ function getEffectiveRouteInfo(role, coworkState, routing) {
   if (role === "writer") {
     return {
       transport: "cowork-writer",
-      model: "gemini-4-neon-high",
+      model: (sm && sm.model) || "gemini-4-neon-high",
       fallback: false,
       reason: "Gemini 文档写作专岗",
     };
   }
   if (role === "reviewer_dual") {
     const r = routing && routing.reviewer_claude;
-    const claudeModel = (r && r.model) || "claude-opus-5-5-high";
+    const rc = stageModels && stageModels.reviewer_claude;
+    const rg = stageModels && stageModels.reviewer_gpt;
+    const claudeModel = (rc && rc.model) || (r && r.model) || "claude-opus-5-5-high";
+    const gptModel = (rg && rg.model) || "gpt-5.3-codex";
     return {
       transport: r && r.fallback_used ? `${r.transport} + codex` : "Claude + GPT 双审",
-      model: `${claudeModel} + GPT`,
+      model: `${claudeModel} + ${gptModel}`,
       fallback: Boolean(r && r.fallback_used),
       reason: (r && r.reason) || "Claude 与 GPT 独立交叉审查",
     };
@@ -277,14 +290,14 @@ function getEffectiveRouteInfo(role, coworkState, routing) {
     const r = routing && routing.reviewer_claude;
     return {
       transport: (r && r.transport) || "antigravity-exec",
-      model: (r && r.model) || "claude-opus-5-5-high",
+      model: (sm && sm.model) || (r && r.model) || "claude-opus-5-5-high",
       fallback: Boolean(r && r.fallback_used),
       reason: (r && r.reason) || "",
     };
   }
   return {
     transport: "codex-exec",
-    model: "read-only review",
+    model: (sm && sm.model) || "gpt-5.3-codex",
     fallback: false,
     reason: "GPT/Codex 只读独立代码审查",
   };
@@ -294,12 +307,16 @@ export function openDispatchModal(ctx, options = {}) {
   const role = options.role || "leader";
   const meta = ROLE_META[role] || ROLE_META.leader;
   const s = ctx.getState();
-  const routeInfo = getEffectiveRouteInfo(role, s.coworkState, s.routing);
+  const stageModels = getStageModelsMap(s);
+  const stageKey = role === "reviewer_dual" ? "reviewer_claude" : role;
+  const stageCfg = stageModels[stageKey] || {};
+  const routeInfo = getEffectiveRouteInfo(role, s.coworkState, s.routing, stageModels);
 
   let submitting = false;
   let errorMsg = "";
   let promptValue = options.prompt || meta.defaultPrompt;
   let modelOverride = options.model || "";
+  let effortOverride = options.effort || stageCfg.effort || "";
   let transportOverride = options.claude_transport || "";
   let allowNeon =
     options.allow_neon_fallback !== undefined
@@ -360,6 +377,7 @@ export function openDispatchModal(ctx, options = {}) {
                   id="dispatch-model-input"
                   name="model"
                   type="text"
+                  list="${escapeHtml(getDatalistIdForRole(stageKey))}"
                   class="input mono"
                   placeholder="${escapeHtml(routeInfo.model)}"
                   value="${escapeHtml(modelOverride)}"
@@ -367,27 +385,33 @@ export function openDispatchModal(ctx, options = {}) {
                 />
               </div>
 
-              ${
-                showClaudeOptions
-                  ? `
-                <div class="form-field">
-                  <label for="dispatch-transport-select">覆盖 Claude 通道（可选）</label>
-                  <select id="dispatch-transport-select" name="claude_transport" class="select mono" ${submitting ? "disabled" : ""}>
-                    <option value="" ${transportOverride === "" ? "selected" : ""}>（沿用项目配置：${escapeHtml((s.coworkState && s.coworkState.claude_transport) || "auto")}）</option>
-                    <option value="auto" ${transportOverride === "auto" ? "selected" : ""}>auto（自动）</option>
-                    <option value="agy" ${transportOverride === "agy" ? "selected" : ""}>agy</option>
-                    <option value="claude-review" ${transportOverride === "claude-review" ? "selected" : ""}>claude-review</option>
-                  </select>
-                </div>
-              `
-                  : `
-                <div class="form-field">
-                  <label>当前活动项目</label>
-                  <input class="input mono" type="text" readonly value="${escapeHtml(s.activeProject || "（未选择）")}" />
-                </div>
-              `
-              }
+              <div class="form-field">
+                <label for="dispatch-effort-select">思考强度（effort）</label>
+                <select id="dispatch-effort-select" name="effort" class="select mono" ${submitting ? "disabled" : ""}>
+                  <option value="" ${effortOverride === "" ? "selected" : ""}>（沿用阶段配置：${escapeHtml(stageCfg.effort || "high")}）</option>
+                  ${EFFORT_OPTIONS.map(
+                    (opt) =>
+                      `<option value="${opt.value}" ${effortOverride === opt.value ? "selected" : ""}>${opt.label}</option>`
+                  ).join("")}
+                </select>
+              </div>
             </div>
+
+            ${
+              showClaudeOptions
+                ? `
+              <div class="form-field">
+                <label for="dispatch-transport-select">覆盖 Claude 通道（可选）</label>
+                <select id="dispatch-transport-select" name="claude_transport" class="select mono" ${submitting ? "disabled" : ""}>
+                  <option value="" ${transportOverride === "" ? "selected" : ""}>（沿用项目配置：${escapeHtml((s.coworkState && s.coworkState.claude_transport) || "auto")}）</option>
+                  <option value="auto" ${transportOverride === "auto" ? "selected" : ""}>auto（自动）</option>
+                  <option value="agy" ${transportOverride === "agy" ? "selected" : ""}>agy</option>
+                  <option value="claude-review" ${transportOverride === "claude-review" ? "selected" : ""}>claude-review</option>
+                </select>
+              </div>
+            `
+                : ""
+            }
 
             ${
               showNeonToggle
@@ -425,6 +449,7 @@ export function openDispatchModal(ctx, options = {}) {
         const fd = new FormData(form);
         promptValue = String(fd.get("prompt") || "").trim();
         modelOverride = String(fd.get("model") || "").trim();
+        effortOverride = String(fd.get("effort") || "").trim();
         transportOverride = String(fd.get("claude_transport") || "").trim();
         allowNeon = fd.get("allow_neon_fallback") === "on";
 
@@ -439,6 +464,7 @@ export function openDispatchModal(ctx, options = {}) {
           prompt: promptValue,
         };
         if (modelOverride) payload.model = modelOverride;
+        if (effortOverride) payload.effort = effortOverride;
         if (showClaudeOptions && transportOverride) payload.claude_transport = transportOverride;
         if (showNeonToggle) payload.allow_neon_fallback = allowNeon;
         if (reviewTagId) payload.review_tag_id = reviewTagId;
@@ -465,6 +491,58 @@ export function openDispatchModal(ctx, options = {}) {
 export function createPipeline(container, ctx, quickstartEl) {
   let quickDraft = "";
   let quickSubmitting = false;
+  const debounceTimers = new Map();
+
+  function scheduleStagePatch(stageKey, patchObj, immediate = false) {
+    if (debounceTimers.has(stageKey)) {
+      clearTimeout(debounceTimers.get(stageKey));
+      debounceTimers.delete(stageKey);
+    }
+    const run = () => {
+      ctx.actions.patchConfig({ stage_models: { [stageKey]: patchObj } });
+    };
+    if (immediate) {
+      run();
+    } else {
+      debounceTimers.set(
+        stageKey,
+        window.setTimeout(() => {
+          debounceTimers.delete(stageKey);
+          run();
+        }, 420)
+      );
+    }
+  }
+
+  function renderStageModelRow(stageKey, stageModels, disabled, subLabel = "") {
+    const cfg = stageModels[stageKey] || { model: "", effort: "high" };
+    return `
+      ${subLabel ? `<span class="stage-model-sublabel">${escapeHtml(subLabel)}</span>` : ""}
+      <div class="stage-model-row">
+        <input
+          type="text"
+          class="stage-model-input"
+          data-stage-model="${escapeHtml(stageKey)}"
+          list="${escapeHtml(getDatalistIdForRole(stageKey))}"
+          value="${escapeHtml(cfg.model || "")}"
+          placeholder="模型名"
+          title="输入或下拉选择 ${escapeHtml(stageKey)} 模型（自动保存）"
+          ${disabled ? "disabled" : ""}
+        />
+        <select
+          class="stage-effort-select"
+          data-stage-effort="${escapeHtml(stageKey)}"
+          title="${escapeHtml(stageKey)} 思考强度"
+          ${disabled ? "disabled" : ""}
+        >
+          ${EFFORT_OPTIONS.map(
+            (opt) =>
+              `<option value="${opt.value}" ${cfg.effort === opt.value ? "selected" : ""}>${opt.value}</option>`
+          ).join("")}
+        </select>
+      </div>
+    `;
+  }
 
   function renderNextStepStripHtml(rec) {
     const stripClass =
@@ -527,7 +605,6 @@ export function createPipeline(container, ctx, quickstartEl) {
     if (!quickstartEl) return;
     const s = ctx.getState();
 
-    // 若用户正在输入框中打字，仅原地更新“推荐下一步”引导条，避免打断输入焦点
     const existingInput = quickstartEl.querySelector("#quickstart-demand-input");
     if (s.activeProject && existingInput && document.activeElement === existingInput) {
       const stripHost = quickstartEl.querySelector("#next-step-host");
@@ -640,7 +717,7 @@ export function createPipeline(container, ctx, quickstartEl) {
     if (stripHost) bindNextStepActions(stripHost);
   }
 
-  function renderNode(role, recommendedSet) {
+  function renderNode(role, recommendedSet, stageModels) {
     const s = ctx.getState();
     const meta = ROLE_META[role];
     const cowork = s.coworkState || {};
@@ -654,10 +731,24 @@ export function createPipeline(container, ctx, quickstartEl) {
           (role === "reviewer_dual" && (j.role === "reviewer_claude" || j.role === "reviewer_gpt")))
     );
     const stageStatus = runningJob ? "running" : stageMap[role] || "idle";
-    const route = getEffectiveRouteInfo(role, cowork, s.routing);
+    const route = getEffectiveRouteInfo(role, cowork, s.routing, stageModels);
     const threadId = threads[role] || "";
     const disabled = !s.activeProject;
     const isRecommended = Boolean(s.activeProject && recommendedSet.has(role));
+
+    const stageControlsHtml =
+      role === "reviewer_dual"
+        ? `
+          <div class="stage-model-controls">
+            ${renderStageModelRow("reviewer_claude", stageModels, disabled, "Claude 审稿")}
+            ${renderStageModelRow("reviewer_gpt", stageModels, disabled, "GPT 审稿")}
+          </div>
+        `
+        : `
+          <div class="stage-model-controls">
+            ${renderStageModelRow(role, stageModels, disabled)}
+          </div>
+        `;
 
     return `
       <article class="role-node status-${escapeHtml(stageStatus)} ${isRecommended ? "is-recommended" : ""}" data-role="${escapeHtml(role)}">
@@ -683,14 +774,12 @@ export function createPipeline(container, ctx, quickstartEl) {
         }
 
         <div class="role-meta-row">
-          <span
-            class="chip ${route.fallback ? "chip-fallback" : ""}"
-            title="${escapeHtml(`${route.transport} · ${route.model}${route.reason ? `\n${route.reason}` : ""}`)}"
-          >
-            ${route.fallback ? "&#9888; " : ""}${escapeHtml(route.model)}
+          <span class="chip ${route.fallback ? "chip-fallback" : ""}" title="${escapeHtml(route.reason || route.transport)}">
+            ${route.fallback ? "&#9888; " : ""}${escapeHtml(route.transport)}
           </span>
-          <span class="chip" title="当前生效通道">${escapeHtml(route.transport)}</span>
         </div>
+
+        ${stageControlsHtml}
 
         ${
           threadId
@@ -767,8 +856,18 @@ export function createPipeline(container, ctx, quickstartEl) {
     const runningCount = (s.jobs || []).filter((j) => j.status === "running" || j.status === "queued").length;
     const rec = computeRecommendation(s);
     const recommendedSet = new Set(rec.roles || []);
+    const stageModels = getStageModelsMap(s);
 
     renderQuickstart(rec);
+
+    // 避免用户正在卡片内联编辑模型名时打断输入焦点
+    if (
+      document.activeElement &&
+      container.contains(document.activeElement) &&
+      document.activeElement.matches("[data-stage-model]")
+    ) {
+      return;
+    }
 
     container.innerHTML = `
       <div class="pipeline-card">
@@ -793,9 +892,9 @@ export function createPipeline(container, ctx, quickstartEl) {
         </div>
 
         <div class="pipeline-flow">
-          ${renderNode("leader", recommendedSet)}
+          ${renderNode("leader", recommendedSet, stageModels)}
           <div class="pipeline-connector" aria-hidden="true">&#8594;</div>
-          ${renderNode("designer", recommendedSet)}
+          ${renderNode("designer", recommendedSet, stageModels)}
 
           <div class="pipeline-fork-bracket" aria-hidden="true">
             <svg viewBox="0 0 26 110" fill="none" stroke="currentColor" stroke-width="1.6">
@@ -804,8 +903,8 @@ export function createPipeline(container, ctx, quickstartEl) {
           </div>
 
           <div class="pipeline-fork" aria-label="前后端并行编码双轨">
-            ${renderNode("operator_frontend", recommendedSet)}
-            ${renderNode("operator_backend", recommendedSet)}
+            ${renderNode("operator_frontend", recommendedSet, stageModels)}
+            ${renderNode("operator_backend", recommendedSet, stageModels)}
           </div>
 
           <div class="pipeline-fork-bracket" aria-hidden="true">
@@ -814,12 +913,36 @@ export function createPipeline(container, ctx, quickstartEl) {
             </svg>
           </div>
 
-          ${renderNode("writer", recommendedSet)}
+          ${renderNode("writer", recommendedSet, stageModels)}
           <div class="pipeline-connector" aria-hidden="true">&#8594;</div>
-          ${renderNode("reviewer_dual", recommendedSet)}
+          ${renderNode("reviewer_dual", recommendedSet, stageModels)}
         </div>
       </div>
     `;
+
+    // 绑定内联模型/思考强度保存
+    container.querySelectorAll("[data-stage-model]").forEach((input) => {
+      const stageKey = input.dataset.stageModel;
+      input.addEventListener("change", () => {
+        const model = input.value.trim();
+        if (!model) return;
+        scheduleStagePatch(stageKey, { model }, true);
+      });
+      input.addEventListener("input", () => {
+        const model = input.value.trim();
+        if (!model) return;
+        scheduleStagePatch(stageKey, { model }, false);
+      });
+    });
+
+    container.querySelectorAll("[data-stage-effort]").forEach((sel) => {
+      const stageKey = sel.dataset.stageEffort;
+      sel.addEventListener("change", () => {
+        const effort = sel.value;
+        if (!effort) return;
+        scheduleStagePatch(stageKey, { effort }, true);
+      });
+    });
 
     container.querySelectorAll("[data-run-role]").forEach((btn) => {
       btn.addEventListener("click", () => {

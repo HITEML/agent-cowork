@@ -1,5 +1,6 @@
 import { api } from "../api.js";
 import {
+  bindCodeCopyButtons,
   escapeHtml,
   formatBytes,
   formatJsonPretty,
@@ -27,6 +28,10 @@ export function createWorkbench(container, ctx) {
   let saveError = "";
   let externalUpdateAvailable = false;
   let loadSeq = 0;
+
+  bindCodeCopyButtons(container, () => {
+    ctx.toast("已复制代码块", "success");
+  });
 
   async function loadArtifact(name, { silent = false } = {}) {
     const s = ctx.getState();

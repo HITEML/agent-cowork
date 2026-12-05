@@ -18,16 +18,26 @@ from starlette.testclient import TestClient
 from server.app import OPENAPI_CONTRACT_PATH, create_app
 from server.runner import (
     CommandSpec,
+    build_role_commands,
     check_agy_usage,
+    extract_assistant_output,
     parse_agy_usage,
     resolve_claude_transport,
 )
 from server.state import (
     ARTIFACT_WHITELIST,
+    DEFAULT_STAGE_MODELS,
+    MODEL_PRESETS,
+    STAGE_MODEL_ROLES,
+    VALID_EFFORTS,
     ArtifactValidationError,
     PathSecurityError,
+    build_stage_routing_prompt_block,
+    extract_routing_snapshot,
+    init_or_load_state,
     parse_review_tags,
     resolve_cowork_artifact,
+    validate_chat_id,
 )
 
 SAMPLE_AGY_USAGE_EXHAUSTED = (
@@ -339,6 +349,216 @@ class TestStateAndParsing(unittest.TestCase):
         self.assertEqual(bullet["tag"], "FRONTEND")
         self.assertEqual(bullet["severity"], "MAJOR")
         self.assertIn("dark mode", bullet["summary"].lower())
+
+    def test_stage_models_backward_compat_and_strategy_a_diff(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cowork = root / ".cowork"
+            cowork.mkdir(parents=True, exist_ok=True)
+            # Legacy STATE.json without stage_models
+            (cowork / "STATE.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "active_leader": "codex",
+                        "claude_transport": "auto",
+                        "frontend_fallback_neon": False,
+                        "stage_status": {"leader": "idle"},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            state = init_or_load_state(root)
+            self.assertEqual(set(state["stage_models"].keys()), set(STAGE_MODEL_ROLES))
+            self.assertEqual(state["stage_models"]["leader"], DEFAULT_STAGE_MODELS["leader"])
+            self.assertEqual(
+                state["stage_models"]["reviewer_gpt"], DEFAULT_STAGE_MODELS["reviewer_gpt"]
+            )
+
+            # Strategy A: Turn 1 full -> Turn 2 unchanged empty -> Turn 3 writer delta only
+            full_block = build_stage_routing_prompt_block(state, previous_snapshot=None)
+            self.assertIn("Stage Model & Reasoning Effort Routing Policy", full_block)
+            for role in STAGE_MODEL_ROLES:
+                self.assertIn(f"- {role}:", full_block)
+
+            snap1 = extract_routing_snapshot(state)
+            self.assertEqual(
+                build_stage_routing_prompt_block(state, previous_snapshot=snap1), ""
+            )
+
+            state_mod = dict(state)
+            state_mod["stage_models"] = {
+                **state["stage_models"],
+                "writer": {"model": "gemini-4-neon-xhigh", "effort": "xhigh"},
+            }
+            delta_block = build_stage_routing_prompt_block(
+                state_mod, previous_snapshot=snap1
+            )
+            self.assertIn("Stage Routing Policy Delta", delta_block)
+            self.assertIn("writer: model=gemini-4-neon-xhigh, effort=xhigh", delta_block)
+            for unchanged in (
+                "leader",
+                "designer",
+                "operator_frontend",
+                "operator_backend",
+                "reviewer_claude",
+                "reviewer_gpt",
+            ):
+                self.assertNotIn(f"- {unchanged}:", delta_block)
+
+    def test_build_role_commands_stage_models_efforts_resume_and_dual_reviewer(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            healthy = parse_agy_usage(SAMPLE_AGY_USAGE_HEALTHY)
+            bins = {
+                "python": "mock-python.exe",
+                "codex": "mock-codex.exe",
+                "agy": "mock-agy.exe",
+                "claude": "mock-claude.exe",
+            }
+            custom_stage_models = {
+                "leader": {"model": "gpt-5.4", "effort": "high"},
+                "designer": {"model": "claude-sonnet-5-5-high", "effort": "medium"},
+                "operator_frontend": {"model": "claude-opus-5-5-medium", "effort": "low"},
+                "operator_backend": {"model": "o3", "effort": "max"},
+                "writer": {"model": "gemini-4-neon-xhigh", "effort": "xhigh"},
+                "reviewer_claude": {"model": "claude-sonnet-5-5-medium", "effort": "medium"},
+                "reviewer_gpt": {"model": "gpt-6-astra", "effort": "xhigh"},
+            }
+
+            # 1. Codex CLI (-m + -c model_reasoning_effort=... + resume)
+            backend_spec = build_role_commands(
+                "operator_backend",
+                "build api",
+                root,
+                stage_models=custom_stage_models,
+                binaries=bins,
+            )[0]
+            self.assertEqual(backend_spec.model, "o3")
+            self.assertEqual(backend_spec.effort, "max")
+            self.assertIn("-m", backend_spec.argv)
+            self.assertIn("o3", backend_spec.argv)
+            self.assertIn("model_reasoning_effort=max", backend_spec.argv)
+
+            codex_resume = build_role_commands(
+                "leader",
+                "follow up",
+                root,
+                active_leader="codex",
+                stage_models=custom_stage_models,
+                resume_thread_id="thr-codex-99",
+                binaries=bins,
+            )[0]
+            self.assertEqual(codex_resume.argv[1:3], ["exec", "resume"])
+            self.assertIn("thr-codex-99", codex_resume.argv)
+            self.assertIn("model_reasoning_effort=high", codex_resume.argv)
+            self.assertEqual(codex_resume.argv[-1], "-")
+
+            # 2. Antigravity CLI (--model + --effort + --conversation)
+            writer_spec = build_role_commands(
+                "writer",
+                "update readme",
+                root,
+                stage_models=custom_stage_models,
+                resume_thread_id="conv-agy-42",
+                binaries=bins,
+            )[0]
+            self.assertIn("--model", writer_spec.argv)
+            self.assertIn("gemini-4-neon-xhigh", writer_spec.argv)
+            self.assertIn("--effort", writer_spec.argv)
+            self.assertIn("xhigh", writer_spec.argv)
+            self.assertIn("--conversation", writer_spec.argv)
+            self.assertIn("conv-agy-42", writer_spec.argv)
+
+            # 3. Claude CLI (--model + --effort + --resume)
+            claude_spec = build_role_commands(
+                "designer",
+                "design spec",
+                root,
+                claude_transport="claude-review",
+                stage_models={
+                    **custom_stage_models,
+                    "designer": {"model": "claude-sonnet-5", "effort": "max"},
+                },
+                resume_thread_id="sess-claude-77",
+                binaries=bins,
+            )[0]
+            self.assertEqual(claude_spec.transport, "claude-review")
+            self.assertIn("--model", claude_spec.argv)
+            self.assertIn("claude-sonnet-5", claude_spec.argv)
+            self.assertIn("--effort", claude_spec.argv)
+            self.assertIn("max", claude_spec.argv)
+            self.assertIn("--resume", claude_spec.argv)
+            self.assertIn("sess-claude-77", claude_spec.argv)
+
+            # 4. reviewer_dual independently reads reviewer_claude & reviewer_gpt
+            dual_specs = build_role_commands(
+                "reviewer_dual",
+                "audit code",
+                root,
+                claude_transport="auto",
+                usage=healthy,
+                stage_models=custom_stage_models,
+                binaries=bins,
+            )
+            self.assertEqual(len(dual_specs), 2)
+            rc_spec, rg_spec = dual_specs
+            self.assertEqual(rc_spec.label, "reviewer_claude")
+            self.assertEqual(rc_spec.model, "claude-sonnet-5-5-medium")
+            self.assertEqual(rc_spec.effort, "medium")
+            self.assertIn("claude-sonnet-5-5-medium", rc_spec.argv)
+            self.assertIn("--effort", rc_spec.argv)
+            self.assertIn("medium", rc_spec.argv)
+
+            self.assertEqual(rg_spec.label, "reviewer_gpt")
+            self.assertEqual(rg_spec.model, "gpt-6-astra")
+            self.assertEqual(rg_spec.effort, "xhigh")
+            self.assertIn("gpt-6-astra", rg_spec.argv)
+            self.assertIn("model_reasoning_effort=xhigh", rg_spec.argv)
+
+            # 5. Request-level model_override & effort_override take precedence
+            override_spec = build_role_commands(
+                "operator_backend",
+                "quick fix",
+                root,
+                stage_models=custom_stage_models,
+                model_override="gpt-6.2-sol",
+                effort_override="low",
+                binaries=bins,
+            )[0]
+            self.assertEqual(override_spec.model, "gpt-6.2-sol")
+            self.assertEqual(override_spec.effort, "low")
+            self.assertIn("model_reasoning_effort=low", override_spec.argv)
+
+    def test_extract_assistant_output_strips_control_noise_and_keeps_markdown(self) -> None:
+        logs = [
+            {"seq": 1, "stream": "system", "text": "Starting role=leader ..."},
+            {"seq": 2, "stream": "stdout", "text": '{"type":"thread.started","thread_id":"thr-1"}'},
+            {"seq": 3, "stream": "stdout", "text": '{"type":"turn.started"}'},
+            {
+                "seq": 4,
+                "stream": "stdout",
+                "text": json.dumps(
+                    {
+                        "type": "item.completed",
+                        "item": {
+                            "type": "agent_message",
+                            "text": "## Plan\n\n- Step 1\n- Step 2",
+                        },
+                    }
+                ),
+            },
+            {"seq": 5, "stream": "stdout", "text": '{"type":"turn.completed","usage":{"input_tokens":10}}'},
+            {"seq": 6, "stream": "stderr", "text": "debug trace"},
+        ]
+        extracted = extract_assistant_output(logs, status="completed")
+        self.assertEqual(extracted, "## Plan\n\n- Step 1\n- Step 2")
+
+        # Validate chat_id traversal guards directly
+        for bad_id in ("../evil", "..\\evil", "abc", "bad/id", "bad.id", "x" * 65, "bad id"):
+            with self.assertRaises(ArtifactValidationError):
+                validate_chat_id(bad_id)
+        self.assertEqual(validate_chat_id("chat_ab12-CD34"), "chat_ab12-CD34")
 
 
 # ─── HTTP & SSE integration tests with Starlette TestClient ──────────────────
@@ -699,6 +919,302 @@ class TestControlPlaneAPI(unittest.TestCase):
                     documented_paths[normalized_path],
                     f"Method {method} for {normalized_path} missing from openapi_contract.json",
                 )
+
+        # Also verify every documented OpenAPI path/method is backed by a registered Starlette route
+        registered_routes: dict[str, set[str]] = {}
+        for route in self.app.routes:
+            if isinstance(route, Route) and route.path.startswith("/api/") and "{rest:path}" not in route.path:
+                norm = route.path.replace(":path}", "}")
+                registered_routes.setdefault(norm, set()).update(
+                    m.lower() for m in (route.methods or set()) if m != "HEAD"
+                )
+        for doc_path, ops in documented_paths.items():
+            self.assertIn(doc_path, registered_routes, f"OpenAPI path {doc_path} not registered")
+            for method in ops:
+                self.assertIn(
+                    method.lower(),
+                    registered_routes[doc_path],
+                    f"OpenAPI method {method} for {doc_path} not registered",
+                )
+
+        # Verify chat_updated SSE event is documented
+        sse_events = spec["paths"]["/api/events"]["get"]["x-sse-events"]
+        self.assertIn("chat_updated", sse_events)
+
+    def test_models_endpoint_and_stage_models_config_patch(self) -> None:
+        # Works before project selection (returns defaults)
+        pre = self.client.get("/api/models")
+        self.assertEqual(pre.status_code, 200)
+        pre_data = pre.json()
+        self.assertEqual(pre_data["presets"], MODEL_PRESETS)
+        self.assertEqual(tuple(pre_data["efforts"]), VALID_EFFORTS)
+        self.assertEqual(pre_data["default_stage_models"], DEFAULT_STAGE_MODELS)
+        self.assertEqual(pre_data["stage_models"], DEFAULT_STAGE_MODELS)
+        self.assertIn("Stage Model & Reasoning Effort Routing Policy", pre_data["leader_prompt_preview"])
+
+        self.client.post("/api/projects/select", json={"project_path": str(self.project_dir)})
+
+        # Partial update of writer & reviewer_gpt
+        patch_resp = self.client.patch(
+            "/api/state/config",
+            json={
+                "stage_models": {
+                    "writer": {"model": "gemini-4-neon-xhigh", "effort": "xhigh"},
+                    "reviewer_gpt": {"effort": "max"},
+                }
+            },
+        )
+        self.assertEqual(patch_resp.status_code, 200)
+        patched = patch_resp.json()
+        self.assertEqual(
+            patched["stage_models"]["writer"],
+            {"model": "gemini-4-neon-xhigh", "effort": "xhigh"},
+        )
+        self.assertEqual(
+            patched["stage_models"]["reviewer_gpt"],
+            {"model": DEFAULT_STAGE_MODELS["reviewer_gpt"]["model"], "effort": "max"},
+        )
+        self.assertEqual(patched["state"]["stage_models"], patched["stage_models"])
+        self.assertIn("writer: model=gemini-4-neon-xhigh, effort=xhigh", patched["leader_prompt_preview"])
+
+        # GET /api/models reflects updated project stage_models
+        models_now = self.client.get("/api/models").json()
+        self.assertEqual(models_now["stage_models"]["writer"]["model"], "gemini-4-neon-xhigh")
+        self.assertEqual(models_now["stage_models"]["reviewer_gpt"]["effort"], "max")
+
+        # Invalid effort rejected with 400
+        bad_effort = self.client.patch(
+            "/api/state/config",
+            json={"stage_models": {"writer": {"effort": "ultra"}}},
+        )
+        self.assertEqual(bad_effort.status_code, 400)
+
+        # Empty model rejected with 400
+        bad_model = self.client.patch(
+            "/api/state/config",
+            json={"stage_models": {"leader": {"model": "   "}}},
+        )
+        self.assertEqual(bad_model.status_code, 400)
+
+        # Unknown stage role rejected with 400
+        bad_role = self.client.patch(
+            "/api/state/config",
+            json={"stage_models": {"unknown_role": {"model": "o3"}}},
+        )
+        self.assertEqual(bad_role.status_code, 400)
+
+        # reset_stage_models restores all 7 roles to defaults
+        reset_resp = self.client.patch(
+            "/api/state/config",
+            json={"reset_stage_models": True},
+        )
+        self.assertEqual(reset_resp.status_code, 200)
+        self.assertEqual(reset_resp.json()["stage_models"], DEFAULT_STAGE_MODELS)
+
+    def test_single_step_leader_job_auto_injects_routing_and_dual_reviewer_uses_stage_models(self) -> None:
+        self.client.post("/api/projects/select", json={"project_path": str(self.project_dir)})
+        self.quota_payload = parse_agy_usage(SAMPLE_AGY_USAGE_HEALTHY)
+        self.client.get("/api/quota?refresh=1")
+
+        self.client.patch(
+            "/api/state/config",
+            json={
+                "stage_models": {
+                    "leader": {"model": "gpt-5.4", "effort": "high"},
+                    "reviewer_claude": {"model": "claude-sonnet-5-5-high", "effort": "medium"},
+                    "reviewer_gpt": {"model": "o3", "effort": "max"},
+                }
+            },
+        )
+
+        # 1. Leader single-step job automatically injects full routing block
+        self.spawned_specs.clear()
+        run_leader = self.client.post(
+            "/api/jobs/run",
+            json={"role": "leader", "prompt": "Plan the v3 release"},
+        )
+        self.assertEqual(run_leader.status_code, 202)
+        leader_job = run_leader.json()
+        self.assertTrue(leader_job["injected_routing"])
+        self.assertEqual(leader_job["effort"], "high")
+        self.assertEqual(leader_job["model"], "gpt-5.4")
+        # Wait for stream completion so spawned_specs is guaranteed populated
+        self.client.get(f"/api/jobs/{leader_job['job_id']}/stream")
+        self.assertEqual(len(self.spawned_specs), 1)
+        spec = self.spawned_specs[0]
+        self.assertIn("Stage Model & Reasoning Effort Routing Policy", spec.stdin_text)
+        self.assertIn("Plan the v3 release", spec.stdin_text)
+        self.assertIn("model_reasoning_effort=high", spec.argv)
+
+        # 2. reviewer_dual launches 2 independent specs with their respective stage_models
+        self.spawned_specs.clear()
+        run_dual = self.client.post(
+            "/api/jobs/run",
+            json={"role": "reviewer_dual", "prompt": "Review everything"},
+        )
+        self.assertEqual(run_dual.status_code, 202)
+        dual_job = run_dual.json()
+        self.assertFalse(dual_job["injected_routing"])
+        self.assertEqual(dual_job["effort"], "medium+max")
+        self.client.get(f"/api/jobs/{dual_job['job_id']}/stream")
+        by_label = {s.label: s for s in self.spawned_specs}
+        self.assertEqual(by_label["reviewer_claude"].model, "claude-sonnet-5-5-high")
+        self.assertEqual(by_label["reviewer_claude"].effort, "medium")
+        self.assertIn("--effort", by_label["reviewer_claude"].argv)
+        self.assertIn("medium", by_label["reviewer_claude"].argv)
+        self.assertEqual(by_label["reviewer_gpt"].model, "o3")
+        self.assertEqual(by_label["reviewer_gpt"].effort, "max")
+        self.assertIn("model_reasoning_effort=max", by_label["reviewer_gpt"].argv)
+
+    def test_chats_crud_traversal_guard_and_strategy_a_three_turn_flow(self) -> None:
+        # 409 before project selected
+        self.assertEqual(self.client.get("/api/chats").status_code, 409)
+        self.assertEqual(self.client.get("/api/chats").json()["error"], "no_project_selected")
+
+        self.client.post("/api/projects/select", json={"project_path": str(self.project_dir)})
+
+        # Traversal / invalid chat_id blocked with 400 across all endpoints
+        for bad_url in (
+            "/api/chats/..%2Fsecret",
+            "/api/chats/..%5Csecret",
+            "/api/chats/abc",
+            "/api/chats/bad..id",
+        ):
+            self.assertEqual(self.client.get(bad_url).status_code, 400)
+            self.assertEqual(
+                self.client.patch(bad_url, json={"title": "x"}).status_code, 400
+            )
+            self.assertEqual(self.client.delete(bad_url).status_code, 400)
+            self.assertEqual(
+                self.client.post(f"{bad_url}/messages", json={"content": "hi"}).status_code,
+                400,
+            )
+
+        # Create chat
+        created = self.client.post("/api/chats", json={"title": "Sprint 3 Leader", "role": "leader"})
+        self.assertEqual(created.status_code, 201)
+        chat = created.json()
+        chat_id = chat["chat_id"]
+        self.assertEqual(chat["title"], "Sprint 3 Leader")
+        self.assertEqual(chat["role"], "leader")
+        self.assertEqual(chat["messages"], [])
+        self.assertIsNone(chat["last_injected_routing"])
+        self.assertTrue((self.project_dir / ".cowork" / "chats" / f"{chat_id}.json").is_file())
+
+        # List chats
+        listed = self.client.get("/api/chats").json()
+        self.assertEqual(len(listed["chats"]), 1)
+        self.assertEqual(listed["chats"][0]["chat_id"], chat_id)
+
+        # Rename & switch role, then switch back to leader
+        patched_chat = self.client.patch(
+            f"/api/chats/{chat_id}", json={"title": "Release v3", "role": "designer"}
+        )
+        self.assertEqual(patched_chat.status_code, 200)
+        self.assertEqual(patched_chat.json()["title"], "Release v3")
+        self.assertEqual(patched_chat.json()["role"], "designer")
+        self.client.patch(f"/api/chats/{chat_id}", json={"role": "leader"})
+
+        # Subscribe to global SSE event bus queue directly to verify `chat_updated` events
+        chat_events: list[dict[str, Any]] = []
+        orig_publish = self.app.state.ctx.event_bus.publish
+
+        def _spy_publish(event_type: str, data: dict[str, Any]) -> None:
+            if event_type == "chat_updated":
+                chat_events.append(data)
+            orig_publish(event_type, data)
+
+        self.app.state.ctx.event_bus.publish = _spy_publish
+
+        # === Turn 1: full Strategy A injection ===
+        self.spawned_specs.clear()
+        m1 = self.client.post(
+            f"/api/chats/{chat_id}/messages",
+            json={"content": "Draft architecture plan"},
+        )
+        self.assertEqual(m1.status_code, 202)
+        d1 = m1.json()
+        self.assertEqual(d1["injected_routing_mode"], "full")
+        self.assertIn("Stage Model & Reasoning Effort Routing Policy", d1["injected_routing_preview"])
+        self.assertEqual(d1["assistant_message"]["status"], "running")
+        self.assertEqual(d1["assistant_message"]["injected_routing_mode"], "full")
+        self.assertEqual(d1["assistant_message"]["effort"], DEFAULT_STAGE_MODELS["leader"]["effort"])
+
+        # Wait for job completion via SSE stream
+        s1 = self.client.get(f"/api/jobs/{d1['job']['job_id']}/stream")
+        self.assertEqual(_parse_sse_events(s1.text)[-1][1]["status"], "completed")
+
+        # Verify Turn 1 stdin had full routing block
+        self.assertEqual(len(self.spawned_specs), 1)
+        self.assertIn("Stage Model & Reasoning Effort Routing Policy", self.spawned_specs[0].stdin_text)
+        self.assertIn("Draft architecture plan", self.spawned_specs[0].stdin_text)
+
+        # Verify persisted chat writeback (control JSON stripped, Markdown kept, thread_id saved)
+        chat_after_1 = self.client.get(f"/api/chats/{chat_id}").json()
+        self.assertEqual(len(chat_after_1["messages"]), 2)
+        self.assertEqual(chat_after_1["thread_id"], "thr-leader-001")
+        self.assertIsNone(chat_after_1["active_job_id"])
+        asst_1 = chat_after_1["messages"][1]
+        self.assertEqual(asst_1["status"], "completed")
+        self.assertEqual(asst_1["content"], "hello from leader")
+        self.assertGreater(asst_1["log_count"], 0)
+        self.assertEqual(asst_1["thread_id"], "thr-leader-001")
+        self.assertTrue(any(e.get("action") == "message_finished" for e in chat_events))
+
+        # === Turn 2: unchanged config -> zero extra tokens (none) + thread resume ===
+        self.spawned_specs.clear()
+        m2 = self.client.post(
+            f"/api/chats/{chat_id}/messages",
+            json={"content": "Now break down phase 1 tasks"},
+        )
+        self.assertEqual(m2.status_code, 202)
+        d2 = m2.json()
+        self.assertEqual(d2["injected_routing_mode"], "none")
+        self.assertEqual(d2["injected_routing_preview"], "")
+        self.client.get(f"/api/jobs/{d2['job']['job_id']}/stream")
+        self.assertEqual(len(self.spawned_specs), 1)
+        self.assertEqual(self.spawned_specs[0].stdin_text, "Now break down phase 1 tasks")
+        self.assertEqual(self.spawned_specs[0].argv[1:3], ["exec", "resume"])
+        self.assertIn("thr-leader-001", self.spawned_specs[0].argv)
+
+        # === Turn 3: modify writer model + effort -> delta injection containing ONLY writer ===
+        self.client.patch(
+            "/api/state/config",
+            json={
+                "stage_models": {
+                    "writer": {"model": "gemini-4-neon-xhigh", "effort": "xhigh"}
+                }
+            },
+        )
+        self.spawned_specs.clear()
+        m3 = self.client.post(
+            f"/api/chats/{chat_id}/messages",
+            json={"content": "Delegate docs update to writer"},
+        )
+        self.assertEqual(m3.status_code, 202)
+        d3 = m3.json()
+        self.assertEqual(d3["injected_routing_mode"], "delta")
+        self.assertIn("Stage Routing Policy Delta", d3["injected_routing_preview"])
+        self.assertIn("writer: model=gemini-4-neon-xhigh, effort=xhigh", d3["injected_routing_preview"])
+        for unchanged in (
+            "leader",
+            "designer",
+            "operator_frontend",
+            "operator_backend",
+            "reviewer_claude",
+            "reviewer_gpt",
+        ):
+            self.assertNotIn(f"- {unchanged}:", d3["injected_routing_preview"])
+        self.client.get(f"/api/jobs/{d3['job']['job_id']}/stream")
+        self.assertIn("Stage Routing Policy Delta", self.spawned_specs[0].stdin_text)
+        self.assertIn("Delegate docs update to writer", self.spawned_specs[0].stdin_text)
+
+        # Delete chat & confirm 404 afterwards
+        del_resp = self.client.delete(f"/api/chats/{chat_id}")
+        self.assertEqual(del_resp.status_code, 200)
+        self.assertTrue(del_resp.json()["deleted"])
+        self.assertEqual(self.client.get(f"/api/chats/{chat_id}").status_code, 404)
+        self.assertEqual(self.client.delete(f"/api/chats/{chat_id}").status_code, 404)
 
 
 if __name__ == "__main__":

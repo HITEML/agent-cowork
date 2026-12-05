@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "dev-cowork Local Web Control Plane API",
-    "version": "1.0.0",
-    "description": "Local-only (127.0.0.1:8765) REST + SSE API contract for the dev-cowork five-role (six-specialty) multi-agent engineering control plane."
+    "version": "3.0.0",
+    "description": "Local-only (127.0.0.1:8765) REST + SSE API contract for the dev-cowork five-role (six-specialty) multi-agent engineering control plane with per-stage model/effort routing and multi-session chat."
   },
   "servers": [
     {
@@ -125,7 +125,7 @@
     "/api/state/config": {
       "patch": {
         "operationId": "patchStateConfig",
-        "summary": "Update active_leader, claude_transport, frontend_fallback_neon, or stage_status atomically",
+        "summary": "Update active_leader, claude_transport, frontend_fallback_neon, stage_models, reset_stage_models, or stage_status atomically",
         "requestBody": {
           "required": true,
           "content": {
@@ -136,15 +136,31 @@
         },
         "responses": {
           "200": {
-            "description": "Updated state and routing",
+            "description": "Updated state, routing, and Leader routing prompt preview",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/StateWithRoutingResponse" }
+                "schema": { "$ref": "#/components/schemas/StateConfigPatchResponse" }
               }
             }
           },
           "400": { "$ref": "#/components/responses/Error400" },
           "409": { "$ref": "#/components/responses/Error409" }
+        }
+      }
+    },
+    "/api/models": {
+      "get": {
+        "operationId": "getModels",
+        "summary": "Return grouped model presets, valid reasoning efforts, default/current stage_models, and Strategy A Leader prompt preview",
+        "responses": {
+          "200": {
+            "description": "Model presets and stage model routing configuration",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ModelsResponse" }
+              }
+            }
+          }
         }
       }
     },
@@ -404,10 +420,171 @@
         }
       }
     },
+    "/api/chats": {
+      "get": {
+        "operationId": "listChats",
+        "summary": "List persisted multi-session chats for the active project sorted by updated_at descending",
+        "responses": {
+          "200": {
+            "description": "Chat summary list",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ChatsListResponse" }
+              }
+            }
+          },
+          "409": { "$ref": "#/components/responses/Error409" }
+        }
+      },
+      "post": {
+        "operationId": "createChat",
+        "summary": "Create a new persisted chat session in .cowork/chats/<chat_id>.json",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ChatCreateRequest" }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Newly created chat session",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ChatDetail" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error400" },
+          "409": { "$ref": "#/components/responses/Error409" }
+        }
+      }
+    },
+    "/api/chats/{chat_id}": {
+      "get": {
+        "operationId": "getChat",
+        "summary": "Load one persisted chat session including all messages",
+        "parameters": [
+          {
+            "name": "chat_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{4,64}$" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Full chat session",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ChatDetail" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error400" },
+          "404": { "$ref": "#/components/responses/Error404" },
+          "409": { "$ref": "#/components/responses/Error409" }
+        }
+      },
+      "patch": {
+        "operationId": "patchChat",
+        "summary": "Rename a chat session or switch its default role",
+        "parameters": [
+          {
+            "name": "chat_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{4,64}$" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ChatPatchRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated chat session",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ChatDetail" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error400" },
+          "404": { "$ref": "#/components/responses/Error404" },
+          "409": { "$ref": "#/components/responses/Error409" }
+        }
+      },
+      "delete": {
+        "operationId": "deleteChat",
+        "summary": "Delete a persisted chat session",
+        "parameters": [
+          {
+            "name": "chat_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{4,64}$" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deletion confirmation",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ChatDeleteResponse" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error400" },
+          "404": { "$ref": "#/components/responses/Error404" },
+          "409": { "$ref": "#/components/responses/Error409" }
+        }
+      }
+    },
+    "/api/chats/{chat_id}/messages": {
+      "post": {
+        "operationId": "sendChatMessage",
+        "summary": "Send a user message to a chat session, inject Strategy A stage routing policy when role is leader, and start an async CLI job",
+        "parameters": [
+          {
+            "name": "chat_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{4,64}$" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ChatSendMessageRequest" }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Message accepted and background job started",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ChatSendMessageResponse" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error400" },
+          "404": { "$ref": "#/components/responses/Error404" },
+          "409": { "$ref": "#/components/responses/Error409" }
+        }
+      }
+    },
     "/api/events": {
       "get": {
         "operationId": "streamGlobalEvents",
-        "summary": "Global Server-Sent Events stream for state, project, quota, artifact, and job notifications",
+        "summary": "Global Server-Sent Events stream for state, project, quota, artifact, chat, and job notifications",
         "parameters": [
           {
             "name": "once",
@@ -423,6 +600,7 @@
           "state_updated": { "$ref": "#/components/schemas/StateWithRoutingResponse" },
           "quota_updated": { "$ref": "#/components/schemas/QuotaResponse" },
           "artifact_updated": { "$ref": "#/components/schemas/ArtifactUpdatedEvent" },
+          "chat_updated": { "$ref": "#/components/schemas/ChatUpdatedEvent" },
           "job_started": { "$ref": "#/components/schemas/JobSummary" },
           "job_updated": { "$ref": "#/components/schemas/JobSummary" },
           "job_finished": { "$ref": "#/components/schemas/JobSummary" }
@@ -507,6 +685,106 @@
       "ClaudeTransportMode": {
         "type": "string",
         "enum": ["auto", "agy", "claude-review"]
+      },
+      "ReasoningEffort": {
+        "type": "string",
+        "enum": ["low", "medium", "high", "xhigh", "max"]
+      },
+      "StageModelRole": {
+        "type": "string",
+        "enum": [
+          "leader",
+          "designer",
+          "operator_frontend",
+          "operator_backend",
+          "writer",
+          "reviewer_claude",
+          "reviewer_gpt"
+        ]
+      },
+      "StageModelConfig": {
+        "type": "object",
+        "required": ["model", "effort"],
+        "properties": {
+          "model": { "type": "string", "minLength": 1 },
+          "effort": { "$ref": "#/components/schemas/ReasoningEffort" }
+        }
+      },
+      "StageModelPatchConfig": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "model": { "type": "string", "minLength": 1 },
+          "effort": { "$ref": "#/components/schemas/ReasoningEffort" }
+        }
+      },
+      "StageModelsMap": {
+        "type": "object",
+        "required": [
+          "leader",
+          "designer",
+          "operator_frontend",
+          "operator_backend",
+          "writer",
+          "reviewer_claude",
+          "reviewer_gpt"
+        ],
+        "properties": {
+          "leader": { "$ref": "#/components/schemas/StageModelConfig" },
+          "designer": { "$ref": "#/components/schemas/StageModelConfig" },
+          "operator_frontend": { "$ref": "#/components/schemas/StageModelConfig" },
+          "operator_backend": { "$ref": "#/components/schemas/StageModelConfig" },
+          "writer": { "$ref": "#/components/schemas/StageModelConfig" },
+          "reviewer_claude": { "$ref": "#/components/schemas/StageModelConfig" },
+          "reviewer_gpt": { "$ref": "#/components/schemas/StageModelConfig" }
+        }
+      },
+      "StageModelsPatchMap": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "leader": { "$ref": "#/components/schemas/StageModelPatchConfig" },
+          "designer": { "$ref": "#/components/schemas/StageModelPatchConfig" },
+          "operator_frontend": { "$ref": "#/components/schemas/StageModelPatchConfig" },
+          "operator_backend": { "$ref": "#/components/schemas/StageModelPatchConfig" },
+          "writer": { "$ref": "#/components/schemas/StageModelPatchConfig" },
+          "reviewer_claude": { "$ref": "#/components/schemas/StageModelPatchConfig" },
+          "reviewer_gpt": { "$ref": "#/components/schemas/StageModelPatchConfig" }
+        }
+      },
+      "ModelPresets": {
+        "type": "object",
+        "required": ["codex_gpt", "antigravity_claude", "antigravity_gemini", "claude_cli"],
+        "properties": {
+          "codex_gpt": { "type": "array", "items": { "type": "string" } },
+          "antigravity_claude": { "type": "array", "items": { "type": "string" } },
+          "antigravity_gemini": { "type": "array", "items": { "type": "string" } },
+          "claude_cli": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "ModelsResponse": {
+        "type": "object",
+        "required": [
+          "presets",
+          "efforts",
+          "default_stage_models",
+          "stage_models",
+          "leader_prompt_preview"
+        ],
+        "properties": {
+          "presets": { "$ref": "#/components/schemas/ModelPresets" },
+          "efforts": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ReasoningEffort" }
+          },
+          "default_stage_models": { "$ref": "#/components/schemas/StageModelsMap" },
+          "stage_models": { "$ref": "#/components/schemas/StageModelsMap" },
+          "leader_prompt_preview": { "type": "string" }
+        }
+      },
+      "InjectedRoutingMode": {
+        "type": "string",
+        "enum": ["full", "delta", "none"]
       },
       "RoleName": {
         "type": "string",
@@ -661,6 +939,7 @@
           "active_leader",
           "claude_transport",
           "frontend_fallback_neon",
+          "stage_models",
           "stage_status",
           "threads",
           "history",
@@ -673,6 +952,7 @@
           "active_leader": { "$ref": "#/components/schemas/LeaderHost" },
           "claude_transport": { "$ref": "#/components/schemas/ClaudeTransportMode" },
           "frontend_fallback_neon": { "type": "boolean" },
+          "stage_models": { "$ref": "#/components/schemas/StageModelsMap" },
           "stage_status": {
             "type": "object",
             "additionalProperties": { "$ref": "#/components/schemas/StageStatus" }
@@ -694,9 +974,10 @@
           { "$ref": "#/components/schemas/CoworkState" },
           {
             "type": "object",
-            "required": ["routing"],
+            "required": ["routing", "leader_prompt_preview"],
             "properties": {
-              "routing": { "$ref": "#/components/schemas/RoutingMap" }
+              "routing": { "$ref": "#/components/schemas/RoutingMap" },
+              "leader_prompt_preview": { "type": "string" }
             }
           }
         ]
@@ -708,11 +989,26 @@
           "active_leader": { "$ref": "#/components/schemas/LeaderHost" },
           "claude_transport": { "$ref": "#/components/schemas/ClaudeTransportMode" },
           "frontend_fallback_neon": { "type": "boolean" },
+          "stage_models": { "$ref": "#/components/schemas/StageModelsPatchMap" },
+          "reset_stage_models": { "type": "boolean", "default": false },
           "stage_status": {
             "type": "object",
             "additionalProperties": { "$ref": "#/components/schemas/StageStatus" }
           }
         }
+      },
+      "StateConfigPatchResponse": {
+        "allOf": [
+          { "$ref": "#/components/schemas/StateWithRoutingResponse" },
+          {
+            "type": "object",
+            "required": ["state", "leader_prompt_preview"],
+            "properties": {
+              "state": { "$ref": "#/components/schemas/CoworkState" },
+              "leader_prompt_preview": { "type": "string" }
+            }
+          }
+        ]
       },
       "QuotaPool": {
         "type": "object",
@@ -860,6 +1156,7 @@
           "prompt": { "type": "string", "minLength": 1 },
           "project_path": { "type": "string" },
           "model": { "type": "string" },
+          "effort": { "$ref": "#/components/schemas/ReasoningEffort" },
           "claude_transport": { "$ref": "#/components/schemas/ClaudeTransportMode" },
           "allow_neon_fallback": { "type": "boolean" },
           "review_tag_id": { "type": "string" }
@@ -875,6 +1172,9 @@
           "prompt_preview",
           "transport",
           "model",
+          "effort",
+          "injected_routing",
+          "chat_id",
           "fallback_used",
           "fallback_reason",
           "commands",
@@ -896,6 +1196,9 @@
           "prompt_preview": { "type": "string" },
           "transport": { "type": "string" },
           "model": { "type": "string" },
+          "effort": { "type": "string" },
+          "injected_routing": { "type": "boolean" },
+          "chat_id": { "type": ["string", "null"] },
           "fallback_used": { "type": "boolean" },
           "fallback_reason": { "type": "string" },
           "commands": {
@@ -934,6 +1237,177 @@
           "ts": { "type": "string", "format": "date-time" },
           "stream": { "type": "string", "enum": ["stdout", "stderr", "system"] },
           "text": { "type": "string" }
+        }
+      },
+      "ChatMessage": {
+        "type": "object",
+        "required": ["id", "sender", "content", "role", "created_at"],
+        "properties": {
+          "id": { "type": "string" },
+          "sender": { "type": "string", "enum": ["user", "assistant"] },
+          "content": { "type": "string" },
+          "role": { "$ref": "#/components/schemas/RoleName" },
+          "status": { "type": "string", "enum": ["running", "completed", "failed", "cancelled"] },
+          "job_id": { "type": ["string", "null"] },
+          "transport": { "type": ["string", "null"] },
+          "model": { "type": ["string", "null"] },
+          "effort": { "type": ["string", "null"] },
+          "injected_routing_mode": { "$ref": "#/components/schemas/InjectedRoutingMode" },
+          "log_count": { "type": "integer", "minimum": 0 },
+          "exit_code": { "type": ["integer", "null"] },
+          "thread_id": { "type": ["string", "null"] },
+          "error": { "type": ["string", "null"] },
+          "created_at": { "type": "string", "format": "date-time" },
+          "finished_at": { "type": ["string", "null"], "format": "date-time" }
+        }
+      },
+      "ChatSummary": {
+        "type": "object",
+        "required": [
+          "chat_id",
+          "title",
+          "role",
+          "created_at",
+          "updated_at",
+          "message_count",
+          "thread_id",
+          "last_message_preview",
+          "active_job_id"
+        ],
+        "properties": {
+          "chat_id": { "type": "string" },
+          "title": { "type": "string" },
+          "role": { "$ref": "#/components/schemas/RoleName" },
+          "created_at": { "type": "string", "format": "date-time" },
+          "updated_at": { "type": "string", "format": "date-time" },
+          "message_count": { "type": "integer", "minimum": 0 },
+          "thread_id": { "type": ["string", "null"] },
+          "last_message_preview": { "type": "string" },
+          "active_job_id": { "type": ["string", "null"] }
+        }
+      },
+      "ChatDetail": {
+        "type": "object",
+        "required": [
+          "chat_id",
+          "title",
+          "role",
+          "created_at",
+          "updated_at",
+          "thread_id",
+          "active_job_id",
+          "last_injected_routing",
+          "messages"
+        ],
+        "properties": {
+          "chat_id": { "type": "string" },
+          "title": { "type": "string" },
+          "role": { "$ref": "#/components/schemas/RoleName" },
+          "created_at": { "type": "string", "format": "date-time" },
+          "updated_at": { "type": "string", "format": "date-time" },
+          "thread_id": { "type": ["string", "null"] },
+          "thread_role": {
+            "oneOf": [
+              { "$ref": "#/components/schemas/RoleName" },
+              { "type": "null" }
+            ]
+          },
+          "active_job_id": { "type": ["string", "null"] },
+          "last_injected_routing": { "type": ["object", "null"], "additionalProperties": true },
+          "messages": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ChatMessage" }
+          }
+        }
+      },
+      "ChatsListResponse": {
+        "type": "object",
+        "required": ["project_path", "chats"],
+        "properties": {
+          "project_path": { "type": "string" },
+          "chats": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ChatSummary" }
+          }
+        }
+      },
+      "ChatCreateRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "title": { "type": "string" },
+          "role": { "$ref": "#/components/schemas/RoleName", "default": "leader" }
+        }
+      },
+      "ChatPatchRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "title": { "type": "string", "minLength": 1 },
+          "role": { "$ref": "#/components/schemas/RoleName" }
+        }
+      },
+      "ChatDeleteResponse": {
+        "type": "object",
+        "required": ["deleted", "chat_id"],
+        "properties": {
+          "deleted": { "type": "boolean" },
+          "chat_id": { "type": "string" }
+        }
+      },
+      "ChatSendMessageRequest": {
+        "type": "object",
+        "required": ["content"],
+        "properties": {
+          "content": { "type": "string", "minLength": 1 },
+          "role": { "$ref": "#/components/schemas/RoleName" },
+          "model": { "type": "string", "minLength": 1 },
+          "effort": { "$ref": "#/components/schemas/ReasoningEffort" },
+          "claude_transport": { "$ref": "#/components/schemas/ClaudeTransportMode" },
+          "frontend_fallback_neon": { "type": "boolean" }
+        }
+      },
+      "ChatSendMessageResponse": {
+        "type": "object",
+        "required": [
+          "chat_id",
+          "user_message",
+          "assistant_message",
+          "job",
+          "injected_routing_mode",
+          "injected_routing_preview"
+        ],
+        "properties": {
+          "chat_id": { "type": "string" },
+          "user_message": { "$ref": "#/components/schemas/ChatMessage" },
+          "assistant_message": { "$ref": "#/components/schemas/ChatMessage" },
+          "job": { "$ref": "#/components/schemas/JobSummary" },
+          "injected_routing_mode": { "$ref": "#/components/schemas/InjectedRoutingMode" },
+          "injected_routing_preview": { "type": "string" }
+        }
+      },
+      "ChatUpdatedEvent": {
+        "type": "object",
+        "required": ["project_path", "chat_id", "action", "chat"],
+        "properties": {
+          "project_path": { "type": "string" },
+          "chat_id": { "type": "string" },
+          "action": {
+            "type": "string",
+            "enum": ["created", "updated", "deleted", "message_started", "message_finished"]
+          },
+          "chat": {
+            "oneOf": [
+              { "$ref": "#/components/schemas/ChatSummary" },
+              { "type": "null" }
+            ]
+          },
+          "message": {
+            "oneOf": [
+              { "$ref": "#/components/schemas/ChatMessage" },
+              { "type": "null" }
+            ]
+          }
         }
       },
       "GlobalConnectedEvent": {

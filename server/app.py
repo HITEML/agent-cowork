@@ -29,18 +29,30 @@ from server.runner import (
 )
 from server.state import (
     ArtifactValidationError,
+    DEFAULT_STAGE_MODELS,
+    MODEL_PRESETS,
     PathSecurityError,
     STANDARD_ROLES,
     TAG_TO_ROLE,
+    VALID_EFFORTS,
     VALID_LEADERS,
     VALID_TRANSPORTS,
+    build_stage_routing_prompt_block,
+    chat_to_summary,
+    create_chat,
+    default_stage_models,
+    delete_chat,
     get_git_status,
     init_or_load_state,
     list_artifacts,
+    list_chats,
+    load_chat,
     parse_review_tags,
     read_artifact,
+    update_chat_meta,
     update_state,
     utc_now,
+    validate_chat_id,
     validate_project_dir,
     write_artifact,
 )
@@ -167,6 +179,7 @@ class ControlPlaneContext:
                 "active_leader": "codex",
                 "claude_transport": "auto",
                 "frontend_fallback_neon": False,
+                "stage_models": default_stage_models(),
                 "stage_status": {role: "idle" for role in STANDARD_ROLES},
                 "threads": {},
                 "history": [],
@@ -318,6 +331,18 @@ def create_app(
         status_code = 200 if outcome.get("ok") else 500
         return JSONResponse(response_payload, status_code=status_code)
 
+    async def api_models_get(request: Request) -> JSONResponse:
+        state = ctx.get_state_or_default()
+        return JSONResponse(
+            {
+                "presets": MODEL_PRESETS,
+                "efforts": list(VALID_EFFORTS),
+                "default_stage_models": default_stage_models(),
+                "stage_models": state["stage_models"],
+                "leader_prompt_preview": build_stage_routing_prompt_block(state),
+            }
+        )
+
     async def api_state_get(request: Request) -> JSONResponse:
         root, err = _require_project()
         if err:
@@ -328,6 +353,7 @@ def create_app(
             {
                 **state,
                 "routing": ctx.compute_routing(state),
+                "leader_prompt_preview": build_stage_routing_prompt_block(state),
             }
         )
 
@@ -346,6 +372,8 @@ def create_app(
             "claude_transport",
             "frontend_fallback_neon",
             "stage_status",
+            "stage_models",
+            "reset_stage_models",
         }
         unknown = set(body.keys()) - allowed_fields
         if unknown:
@@ -359,20 +387,35 @@ def create_app(
         if stage_updates is not None and not isinstance(stage_updates, dict):
             return _error_response(400, "invalid_stage_status", "stage_status must be an object")
 
+        stage_models = body.get("stage_models")
+        if stage_models is not None and not isinstance(stage_models, dict):
+            return _error_response(400, "invalid_stage_models", "stage_models must be an object")
+
+        reset_stage_models = body.get("reset_stage_models", False)
+        if not isinstance(reset_stage_models, bool):
+            return _error_response(
+                400, "invalid_reset_stage_models", "reset_stage_models must be a boolean"
+            )
+
         try:
             updated = update_state(
                 root,
                 active_leader=body.get("active_leader"),
                 claude_transport=body.get("claude_transport"),
                 frontend_fallback_neon=body.get("frontend_fallback_neon"),
+                stage_models=stage_models,
+                reset_stage_models=reset_stage_models,
                 stage_updates=stage_updates,
             )
         except ValueError as exc:
             return _error_response(400, "invalid_config", str(exc))
 
+        preview = build_stage_routing_prompt_block(updated)
         payload = {
             **updated,
+            "state": updated,
             "routing": ctx.compute_routing(updated),
+            "leader_prompt_preview": preview,
         }
         ctx.event_bus.publish("state_updated", payload)
         return JSONResponse(payload)
@@ -529,6 +572,16 @@ def create_app(
         ):
             return _error_response(400, "invalid_model", "model must be a non-empty string")
 
+        effort_override = body.get("effort")
+        if effort_override is not None and (
+            not isinstance(effort_override, str) or effort_override not in VALID_EFFORTS
+        ):
+            return _error_response(
+                400,
+                "invalid_effort",
+                f"effort must be one of: {', '.join(VALID_EFFORTS)}",
+            )
+
         review_tag_id = body.get("review_tag_id")
         if review_tag_id is not None and not isinstance(review_tag_id, str):
             return _error_response(400, "invalid_review_tag_id", "review_tag_id must be a string")
@@ -543,12 +596,250 @@ def create_app(
                 claude_transport=claude_transport,
                 allow_neon_fallback=allow_neon,
                 model_override=model_override,
+                effort_override=effort_override,
                 review_tag_id=review_tag_id,
             )
         except ValueError as exc:
             return _error_response(400, "job_start_failed", str(exc))
 
         return JSONResponse(summary, status_code=202)
+
+    async def api_chats_list(request: Request) -> JSONResponse:
+        root, err = _require_project()
+        if err:
+            return err
+        assert root is not None
+        return JSONResponse(
+            {
+                "project_path": str(root),
+                "chats": list_chats(root),
+            }
+        )
+
+    async def api_chats_create(request: Request) -> JSONResponse:
+        root, err = _require_project()
+        if err:
+            return err
+        assert root is not None
+
+        raw_bytes = await request.body()
+        if not raw_bytes or not raw_bytes.strip():
+            body: dict[str, Any] = {}
+        else:
+            parsed_body, body_err = await _read_json_body(request)
+            if body_err:
+                return body_err
+            assert parsed_body is not None
+            body = parsed_body
+
+        unknown = set(body.keys()) - {"title", "role"}
+        if unknown:
+            return _error_response(
+                400,
+                "unknown_chat_fields",
+                f"Unsupported fields: {', '.join(sorted(unknown))}",
+            )
+
+        title = body.get("title")
+        if title is not None and not isinstance(title, str):
+            return _error_response(400, "invalid_title", "title must be a string")
+
+        role = body.get("role", "leader")
+        if not isinstance(role, str) or role not in STANDARD_ROLES:
+            return _error_response(
+                400,
+                "invalid_role",
+                f"role must be one of: {', '.join(STANDARD_ROLES)}",
+            )
+
+        try:
+            chat = create_chat(root, title=title, role=role)
+        except ValueError as exc:
+            return _error_response(400, "invalid_chat", str(exc))
+
+        ctx.event_bus.publish(
+            "chat_updated",
+            {
+                "project_path": str(root),
+                "chat_id": chat["chat_id"],
+                "action": "created",
+                "chat": chat_to_summary(chat),
+            },
+        )
+        return JSONResponse(chat, status_code=201)
+
+    async def api_chat_get(request: Request) -> JSONResponse:
+        root, err = _require_project()
+        if err:
+            return err
+        assert root is not None
+        chat_id = request.path_params.get("chat_id", "")
+        try:
+            chat = load_chat(root, chat_id)
+        except (ArtifactValidationError, PathSecurityError) as exc:
+            return _error_response(400, exc.code, str(exc))
+        except FileNotFoundError as exc:
+            return _error_response(404, "chat_not_found", str(exc))
+        return JSONResponse(chat)
+
+    async def api_chat_patch(request: Request) -> JSONResponse:
+        root, err = _require_project()
+        if err:
+            return err
+        assert root is not None
+        chat_id = request.path_params.get("chat_id", "")
+        try:
+            validate_chat_id(chat_id)
+        except ArtifactValidationError as exc:
+            return _error_response(400, exc.code, str(exc))
+
+        body, body_err = await _read_json_body(request)
+        if body_err:
+            return body_err
+        assert body is not None
+
+        unknown = set(body.keys()) - {"title", "role"}
+        if unknown:
+            return _error_response(
+                400,
+                "unknown_chat_fields",
+                f"Unsupported fields: {', '.join(sorted(unknown))}",
+            )
+        if not body:
+            return _error_response(400, "empty_patch", "Provide title and/or role to update")
+
+        try:
+            chat = update_chat_meta(
+                root,
+                chat_id,
+                title=body.get("title"),
+                role=body.get("role"),
+            )
+        except (ArtifactValidationError, PathSecurityError) as exc:
+            return _error_response(400, exc.code, str(exc))
+        except ValueError as exc:
+            return _error_response(400, "invalid_chat_update", str(exc))
+        except FileNotFoundError as exc:
+            return _error_response(404, "chat_not_found", str(exc))
+
+        ctx.event_bus.publish(
+            "chat_updated",
+            {
+                "project_path": str(root),
+                "chat_id": chat["chat_id"],
+                "action": "updated",
+                "chat": chat_to_summary(chat),
+            },
+        )
+        return JSONResponse(chat)
+
+    async def api_chat_delete(request: Request) -> JSONResponse:
+        root, err = _require_project()
+        if err:
+            return err
+        assert root is not None
+        chat_id = request.path_params.get("chat_id", "")
+        try:
+            deleted = delete_chat(root, chat_id)
+        except (ArtifactValidationError, PathSecurityError) as exc:
+            return _error_response(400, exc.code, str(exc))
+        if not deleted:
+            return _error_response(404, "chat_not_found", f"Chat not found: {chat_id}")
+
+        ctx.event_bus.publish(
+            "chat_updated",
+            {
+                "project_path": str(root),
+                "chat_id": chat_id,
+                "action": "deleted",
+                "chat": None,
+            },
+        )
+        return JSONResponse({"deleted": True, "chat_id": chat_id})
+
+    async def api_chat_send_message(request: Request) -> JSONResponse:
+        root, err = _require_project()
+        if err:
+            return err
+        assert root is not None
+        chat_id = request.path_params.get("chat_id", "")
+        try:
+            validate_chat_id(chat_id)
+        except ArtifactValidationError as exc:
+            return _error_response(400, exc.code, str(exc))
+
+        body, body_err = await _read_json_body(request)
+        if body_err:
+            return body_err
+        assert body is not None
+
+        content = body.get("content")
+        if not isinstance(content, str) or not content.strip():
+            return _error_response(400, "invalid_content", "content must be a non-empty string")
+
+        role_override = body.get("role")
+        if role_override is not None and (
+            not isinstance(role_override, str) or role_override not in STANDARD_ROLES
+        ):
+            return _error_response(
+                400,
+                "invalid_role",
+                f"role must be one of: {', '.join(STANDARD_ROLES)}",
+            )
+
+        model_override = body.get("model")
+        if model_override is not None and (
+            not isinstance(model_override, str) or not model_override.strip()
+        ):
+            return _error_response(400, "invalid_model", "model must be a non-empty string")
+
+        effort_override = body.get("effort")
+        if effort_override is not None and (
+            not isinstance(effort_override, str) or effort_override not in VALID_EFFORTS
+        ):
+            return _error_response(
+                400,
+                "invalid_effort",
+                f"effort must be one of: {', '.join(VALID_EFFORTS)}",
+            )
+
+        claude_transport = body.get("claude_transport")
+        if claude_transport is not None and claude_transport not in VALID_TRANSPORTS:
+            return _error_response(
+                400,
+                "invalid_claude_transport",
+                f"claude_transport must be one of: {', '.join(VALID_TRANSPORTS)}",
+            )
+
+        frontend_fallback_neon = body.get("frontend_fallback_neon")
+        if frontend_fallback_neon is not None and not isinstance(frontend_fallback_neon, bool):
+            return _error_response(
+                400,
+                "invalid_frontend_fallback_neon",
+                "frontend_fallback_neon must be a boolean",
+            )
+
+        quota_snap = ctx.get_quota(refresh=False)
+        try:
+            result = ctx.job_manager.send_chat_message(
+                project_root=root,
+                chat_id=chat_id,
+                content=content,
+                usage=quota_snap,
+                role_override=role_override,
+                model_override=model_override,
+                effort_override=effort_override,
+                claude_transport=claude_transport,
+                frontend_fallback_neon=frontend_fallback_neon,
+            )
+        except (ArtifactValidationError, PathSecurityError) as exc:
+            return _error_response(400, exc.code, str(exc))
+        except FileNotFoundError as exc:
+            return _error_response(404, "chat_not_found", str(exc))
+        except ValueError as exc:
+            return _error_response(400, "chat_message_failed", str(exc))
+
+        return JSONResponse(result, status_code=202)
 
     async def api_job_cancel(request: Request) -> JSONResponse:
         job_id = request.path_params["job_id"]
@@ -640,6 +931,7 @@ def create_app(
         Route("/api/projects/attach", api_projects_attach, methods=["POST"]),
         Route("/api/state", api_state_get, methods=["GET"]),
         Route("/api/state/config", api_state_config_patch, methods=["PATCH"]),
+        Route("/api/models", api_models_get, methods=["GET"]),
         Route("/api/quota", api_quota_get, methods=["GET"]),
         Route("/api/artifacts", api_artifacts_list, methods=["GET"]),
         Route("/api/artifacts/{name:path}", api_artifact_get, methods=["GET"]),
@@ -650,6 +942,12 @@ def create_app(
         Route("/api/jobs/run", api_jobs_run, methods=["POST"]),
         Route("/api/jobs/{job_id}/cancel", api_job_cancel, methods=["POST"]),
         Route("/api/jobs/{job_id}/stream", api_job_stream, methods=["GET"]),
+        Route("/api/chats", api_chats_list, methods=["GET"]),
+        Route("/api/chats", api_chats_create, methods=["POST"]),
+        Route("/api/chats/{chat_id:path}/messages", api_chat_send_message, methods=["POST"]),
+        Route("/api/chats/{chat_id:path}", api_chat_get, methods=["GET"]),
+        Route("/api/chats/{chat_id:path}", api_chat_patch, methods=["PATCH"]),
+        Route("/api/chats/{chat_id:path}", api_chat_delete, methods=["DELETE"]),
         Route("/api/events", api_events_stream, methods=["GET"]),
         Route("/api/openapi.json", api_openapi_json, methods=["GET"]),
         Route("/api/{rest:path}", api_not_found, methods=["GET", "POST", "PUT", "PATCH", "DELETE"]),

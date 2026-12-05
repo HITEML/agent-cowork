@@ -1,5 +1,28 @@
 import { escapeHtml, formatRelativeTime } from "../markdown.js";
 
+export const STAGE_MODEL_ROLES = [
+  { key: "leader", step: "1", label: "Leader 统筹", listId: "datalist-all-models" },
+  { key: "designer", step: "2", label: "Designer 架构规划", listId: "datalist-claude" },
+  { key: "operator_frontend", step: "3a", label: "Operator 前端编码", listId: "datalist-all-models" },
+  { key: "operator_backend", step: "3b", label: "Operator 后端编码", listId: "datalist-codex-gpt" },
+  { key: "writer", step: "4", label: "Writer 文档写作", listId: "datalist-gemini" },
+  { key: "reviewer_claude", step: "5a", label: "Reviewer 审稿 (Claude)", listId: "datalist-claude" },
+  { key: "reviewer_gpt", step: "5b", label: "Reviewer 审稿 (GPT)", listId: "datalist-codex-gpt" },
+];
+
+export const EFFORT_OPTIONS = [
+  { value: "low", label: "low · 低" },
+  { value: "medium", label: "medium · 中" },
+  { value: "high", label: "high · 高" },
+  { value: "xhigh", label: "xhigh · 极高" },
+  { value: "max", label: "max · 最大" },
+];
+
+export function getDatalistIdForRole(role) {
+  const found = STAGE_MODEL_ROLES.find((r) => r.key === role);
+  return found ? found.listId : "datalist-all-models";
+}
+
 function quotaBarClass(pct) {
   if (pct === null || pct === undefined || Number.isNaN(Number(pct))) return "unknown";
   const val = Number(pct);
@@ -24,6 +47,217 @@ function formatPct(pct) {
 function formatResetShort(iso) {
   if (!iso) return "重置时间未知";
   return `重置：${formatRelativeTime(iso)}`;
+}
+
+export function openLeaderPromptModal(ctx, customText = null, customTitle = null) {
+  const s = ctx.getState();
+  const preview =
+    customText !== null
+      ? customText
+      : s.leaderPromptPreview ||
+        (s.modelsMeta && s.modelsMeta.leader_prompt_preview) ||
+        "（当前暂无可预览的 Leader 注入提示词，请先选择或挂载项目。）";
+  const title = customTitle || "策略 A · Leader 自动注入提示词预览";
+
+  const html = `
+    <div class="modal-dialog modal-wide" role="document">
+      <div class="modal-header">
+        <h3 class="modal-title">${escapeHtml(title)}</h3>
+        <button type="button" class="btn btn-ghost btn-xs" data-action="close-modal" aria-label="关闭弹窗">&#10005;</button>
+      </div>
+      <div class="modal-body">
+        <p style="margin:0;font-size:12px;color:var(--text-secondary);">
+          当你在对话中向 <strong>Leader 统筹</strong> 发言时，后端会自动按策略 A（首轮完整注入、后续配置变更增量注入）附带以下分阶段模型与思考强度约束块，确保下游角色严格遵循你指定的模型配置。
+        </p>
+        <pre class="prompt-preview-pre">${escapeHtml(preview)}</pre>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn" id="btn-copy-leader-prompt">复制提示词</button>
+        <button type="button" class="btn btn-primary" data-action="close-modal">关闭</button>
+      </div>
+    </div>
+  `;
+
+  ctx.openModal(html, (modalRoot) => {
+    modalRoot.querySelector("#btn-copy-leader-prompt")?.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(preview);
+        ctx.toast("已复制 Leader 注入提示词", "success");
+      } catch (_) {
+        ctx.toast("复制失败", "warning");
+      }
+    });
+  });
+}
+
+export function openStageModelsModal(ctx) {
+  let submitting = false;
+  let errorMsg = "";
+
+  function getCurrentStageModels() {
+    const s = ctx.getState();
+    return (
+      (s.coworkState && s.coworkState.stage_models) ||
+      (s.modelsMeta && s.modelsMeta.stage_models) ||
+      (s.modelsMeta && s.modelsMeta.default_stage_models) ||
+      {}
+    );
+  }
+
+  function buildDraft() {
+    const src = getCurrentStageModels();
+    const out = {};
+    for (const item of STAGE_MODEL_ROLES) {
+      const cfg = src[item.key] || {};
+      out[item.key] = {
+        model: String(cfg.model || ""),
+        effort: String(cfg.effort || "high"),
+      };
+    }
+    return out;
+  }
+
+  let draft = buildDraft();
+
+  function renderModal() {
+    const s = ctx.getState();
+    const hasProject = Boolean(s.activeProject);
+
+    const html = `
+      <div class="modal-dialog modal-wide" role="document">
+        <div class="modal-header">
+          <h3 class="modal-title">各阶段模型与思考强度配置（7 个阶段）</h3>
+          <button type="button" class="btn btn-ghost btn-xs" data-action="close-modal" aria-label="关闭弹窗">&#10005;</button>
+        </div>
+        <div class="modal-body">
+          <p style="margin:0;font-size:12px;color:var(--text-secondary);">
+            每个阶段均支持<strong>下拉选择预设模型</strong>或<strong>直接手动输入自定义模型名称</strong>，保存后写入项目 <code>.cowork/STATE.json</code> 并自动同步策略 A 注入提示词。
+          </p>
+
+          ${
+            !hasProject
+              ? '<div class="editor-banner warn"><span>当前尚未选择活动项目，请先挂载或选择一个本地项目后再保存配置。</span></div>'
+              : ""
+          }
+          ${
+            errorMsg
+              ? `<div class="editor-banner error"><span>${escapeHtml(errorMsg)}</span></div>`
+              : ""
+          }
+
+          <form id="stage-models-form" class="stage-config-table">
+            ${STAGE_MODEL_ROLES.map((item) => {
+              const cur = draft[item.key] || { model: "", effort: "high" };
+              return `
+                <div class="stage-config-row">
+                  <div class="stage-config-role">
+                    <strong>${escapeHtml(item.step)}. ${escapeHtml(item.label)}</strong>
+                    <span>${escapeHtml(item.key)}</span>
+                  </div>
+                  <input
+                    type="text"
+                    class="input mono"
+                    name="model:${escapeHtml(item.key)}"
+                    list="${escapeHtml(item.listId)}"
+                    value="${escapeHtml(cur.model)}"
+                    placeholder="输入或下拉选择模型名称"
+                    required
+                    ${!hasProject || submitting ? "disabled" : ""}
+                  />
+                  <select
+                    class="select mono"
+                    name="effort:${escapeHtml(item.key)}"
+                    aria-label="${escapeHtml(item.label)} 思考强度"
+                    ${!hasProject || submitting ? "disabled" : ""}
+                  >
+                    ${EFFORT_OPTIONS.map(
+                      (opt) =>
+                        `<option value="${opt.value}" ${cur.effort === opt.value ? "selected" : ""}>${opt.label}</option>`
+                    ).join("")}
+                  </select>
+                </div>
+              `;
+            }).join("")}
+          </form>
+        </div>
+        <div class="modal-footer" style="justify-content:space-between;flex-wrap:wrap;">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button
+              type="button"
+              class="btn btn-warning"
+              id="btn-reset-stage-models"
+              ${!hasProject || submitting ? "disabled" : ""}
+            >恢复默认</button>
+            <button type="button" class="btn" id="btn-modal-preview-prompt">预览 Leader 注入提示词</button>
+          </div>
+          <div style="display:flex;gap:8px;">
+            <button type="button" class="btn" data-action="close-modal">关闭</button>
+            <button
+              type="submit"
+              form="stage-models-form"
+              class="btn btn-primary"
+              ${!hasProject || submitting ? "disabled" : ""}
+            >${submitting ? '<span class="spin">&#9696;</span> 保存中...' : "保存全部阶段配置"}</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    ctx.openModal(html, (modalRoot) => {
+      modalRoot.querySelector("#btn-modal-preview-prompt")?.addEventListener("click", () => {
+        openLeaderPromptModal(ctx);
+      });
+
+      modalRoot.querySelector("#btn-reset-stage-models")?.addEventListener("click", async () => {
+        submitting = true;
+        errorMsg = "";
+        renderModal();
+        try {
+          await ctx.actions.patchConfig({ reset_stage_models: true });
+          draft = buildDraft();
+        } catch (err) {
+          errorMsg = err.detail || err.message || "恢复默认失败";
+        } finally {
+          submitting = false;
+          renderModal();
+        }
+      });
+
+      const form = modalRoot.querySelector("#stage-models-form");
+      if (form) {
+        form.addEventListener("submit", async (e) => {
+          e.preventDefault();
+          const fd = new FormData(form);
+          const stageModelsPatch = {};
+          for (const item of STAGE_MODEL_ROLES) {
+            const m = String(fd.get(`model:${item.key}`) || "").trim();
+            const ef = String(fd.get(`effort:${item.key}`) || "high").trim();
+            if (!m) {
+              errorMsg = `阶段 ${item.label} 的模型名称不能为空。`;
+              renderModal();
+              return;
+            }
+            draft[item.key] = { model: m, effort: ef };
+            stageModelsPatch[item.key] = { model: m, effort: ef };
+          }
+
+          submitting = true;
+          errorMsg = "";
+          renderModal();
+          try {
+            await ctx.actions.patchConfig({ stage_models: stageModelsPatch });
+            ctx.closeModal();
+          } catch (err) {
+            errorMsg = err.detail || err.message || "保存阶段配置失败";
+            submitting = false;
+            renderModal();
+          }
+        });
+      }
+    });
+  }
+
+  renderModal();
 }
 
 export function openProjectModal(ctx, initialMode = "attach") {
@@ -396,14 +630,35 @@ export function createTopbar(container, ctx) {
       );
     }
 
+    const viewMode = s.viewMode || "chat";
+
     container.innerHTML = `
-      <!-- 区域 1：品牌 + 项目选择器 + 挂载按钮 -->
+      <!-- 区域 1：品牌 + 主视图切换 + 项目选择器 -->
       <div class="topbar-group">
         <div class="brand" title="dev-cowork 本地多 Agent 协同控制面">
           <span class="brand-mark" aria-hidden="true">dc</span>
           <span>dev-cowork</span>
         </div>
+
+        <div class="view-switch" role="tablist" aria-label="主视图切换">
+          <button
+            type="button"
+            class="view-switch-btn ${viewMode === "chat" ? "active" : ""}"
+            data-main-view="chat"
+            role="tab"
+            aria-selected="${String(viewMode === "chat")}"
+          >&#128172; 对话</button>
+          <button
+            type="button"
+            class="view-switch-btn ${viewMode === "pipeline" ? "active" : ""}"
+            data-main-view="pipeline"
+            role="tab"
+            aria-selected="${String(viewMode === "pipeline")}"
+          >&#9889; 流水线与控制</button>
+        </div>
+
         <span class="topbar-divider" aria-hidden="true"></span>
+
         <select
           id="topbar-project-select"
           class="select project-select"
@@ -460,7 +715,7 @@ export function createTopbar(container, ctx) {
             id="btn-toggle-settings"
             aria-expanded="${String(settingsOpen)}"
             aria-haspopup="true"
-            title="展开统筹主机、Claude 通道、Neon 兜底与完整额度详情"
+            title="展开各阶段模型配置、统筹主机、Claude 通道、Neon 兜底与额度详情"
           >
             &#9881; 模型与通道设置
           </button>
@@ -472,6 +727,18 @@ export function createTopbar(container, ctx) {
               <div class="settings-popover-head">
                 <span class="settings-popover-title">模型与通道设置</span>
                 <button type="button" class="btn btn-ghost btn-xs" id="btn-close-settings" aria-label="收起设置">&#10005;</button>
+              </div>
+
+              <div class="settings-section">
+                <span class="control-label">分阶段模型与思考强度（策略 A）</span>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <button type="button" class="btn btn-primary btn-sm" style="flex:1;" id="btn-open-stage-models">
+                    配置 7 阶段模型与强度
+                  </button>
+                  <button type="button" class="btn btn-sm" id="btn-open-prompt-preview">
+                    预览注入提示词
+                  </button>
+                </div>
               </div>
 
               <div class="settings-section">
@@ -571,28 +838,6 @@ export function createTopbar(container, ctx) {
                   </div>
                 </div>
               </div>
-
-              ${
-                feRoute || desRoute
-                  ? `
-                <div class="settings-section">
-                  <span class="control-label">当前自动路由结果</span>
-                  <div class="settings-route-list">
-                    ${
-                      desRoute
-                        ? `<div class="settings-route-row"><span>Designer 架构</span><span class="mono">${escapeHtml(desRoute.model)} (${escapeHtml(desRoute.transport)})</span></div>`
-                        : ""
-                    }
-                    ${
-                      feRoute
-                        ? `<div class="settings-route-row"><span>Operator 前端</span><span class="mono">${escapeHtml(feRoute.model)} (${escapeHtml(feRoute.transport)})</span></div>`
-                        : ""
-                    }
-                  </div>
-                </div>
-              `
-                  : ""
-              }
             </div>
           `
               : ""
@@ -617,6 +862,15 @@ export function createTopbar(container, ctx) {
     `;
 
     // 绑定事件
+    container.querySelectorAll("[data-main-view]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextView = btn.dataset.mainView;
+        if (nextView && nextView !== viewMode) {
+          ctx.actions.setViewMode(nextView);
+        }
+      });
+    });
+
     const projectSelect = container.querySelector("#topbar-project-select");
     if (projectSelect) {
       projectSelect.addEventListener("change", () => {
@@ -640,6 +894,18 @@ export function createTopbar(container, ctx) {
     container.querySelector("#btn-toggle-settings")?.addEventListener("click", toggleSettings);
     container.querySelector("#btn-quota-capsule")?.addEventListener("click", toggleSettings);
     container.querySelector("#btn-close-settings")?.addEventListener("click", closeSettings);
+
+    container.querySelector("#btn-open-stage-models")?.addEventListener("click", () => {
+      settingsOpen = false;
+      render();
+      openStageModelsModal(ctx);
+    });
+
+    container.querySelector("#btn-open-prompt-preview")?.addEventListener("click", () => {
+      settingsOpen = false;
+      render();
+      openLeaderPromptModal(ctx);
+    });
 
     container.querySelectorAll("[data-leader]").forEach((btn) => {
       btn.addEventListener("click", () => {

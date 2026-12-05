@@ -131,9 +131,8 @@ export function renderMarkdown(source) {
         codeLines.push(lines[i]);
         i += 1;
       }
-      const langHeader = lang
-        ? `<div class="md-code-lang">${escapeHtml(lang)}</div>`
-        : "";
+      const langLabel = lang ? escapeHtml(lang) : "code";
+      const langHeader = `<div class="md-code-lang"><span>${langLabel}</span><button type="button" class="md-copy-btn" data-copy-code="1">复制代码</button></div>`;
       out.push(
         `<div class="md-code-block">${langHeader}<pre><code>${escapeHtml(codeLines.join("\n"))}</code></pre></div>`
       );
@@ -289,6 +288,30 @@ export function formatJsonPretty(source) {
       html: `<div class="editor-banner error">JSON 格式校验失败：${escapeHtml(err instanceof Error ? err.message : String(err))}</div><pre class="json-preview">${escapeHtml(source)}</pre>`,
     };
   }
+}
+
+export function bindCodeCopyButtons(root, onCopied) {
+  if (!root || root.dataset.copyDelegated === "1") return;
+  root.dataset.copyDelegated = "1";
+  root.addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-copy-code]");
+    if (!btn || !root.contains(btn)) return;
+    const block = btn.closest(".md-code-block");
+    const codeEl = block && block.querySelector("pre code");
+    if (!codeEl) return;
+    const text = codeEl.textContent || "";
+    try {
+      await navigator.clipboard.writeText(text);
+      const prev = btn.textContent;
+      btn.textContent = "已复制";
+      btn.classList.add("copied");
+      window.setTimeout(() => {
+        btn.textContent = prev || "复制代码";
+        btn.classList.remove("copied");
+      }, 1500);
+      if (typeof onCopied === "function") onCopied(text);
+    } catch (_) {}
+  });
 }
 
 export function formatBytes(bytes) {

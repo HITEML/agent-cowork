@@ -1,5 +1,6 @@
 import { api, createGlobalEventClient } from "./api.js";
 import { escapeHtml } from "./markdown.js";
+import { createChatView } from "./components/chat.js";
 import { createPipeline } from "./components/pipeline.js";
 import { createTerminal } from "./components/terminal.js";
 import { createTopbar } from "./components/topbar.js";
@@ -12,6 +13,8 @@ const CONFIG_FIELD_LABELS = {
   active_leader: "统筹主机",
   claude_transport: "Claude 通道策略",
   frontend_fallback_neon: "Neon 前端兜底开关",
+  stage_models: "分阶段模型与思考强度",
+  reset_stage_models: "恢复默认阶段模型",
   stage_status: "阶段状态",
 };
 
@@ -45,18 +48,24 @@ function applyTheme(theme) {
 
 const store = {
   theme: loadInitialTheme(),
+  viewMode: "chat", // 默认首屏为桌面 Agent 对话视图："chat" | "pipeline"
   sseStatus: "connecting",
   health: null,
   activeProject: null,
   projects: [],
   coworkState: null,
   routing: null,
+  modelsMeta: null,
+  leaderPromptPreview: "",
   quota: null,
   artifacts: [],
   gitStatus: null,
   reviewTags: null,
   jobs: [],
   selectedJobId: null,
+  chats: [],
+  activeChatId: null,
+  activeChatDetail: null,
   activeTab: "workbench", // "workbench" | "triage"
   refreshingQuota: false,
   refreshingGit: false,
@@ -65,13 +74,17 @@ const store = {
 
 // ─── DOM 挂载点 ──────────────────────────────────────────────────────────────
 
+const appRootEl = document.getElementById("app");
 const topbarEl = document.getElementById("topbar");
+const viewChatEl = document.getElementById("view-chat");
+const viewPipelineEl = document.getElementById("view-pipeline");
 const quickstartEl = document.getElementById("quickstart-section");
 const pipelineEl = document.getElementById("pipeline-section");
 const workbenchEl = document.getElementById("workbench-pane");
 const triageEl = document.getElementById("triage-pane");
 const terminalEl = document.getElementById("terminal-pane");
 const statusbarEl = document.getElementById("statusbar");
+const datalistsEl = document.getElementById("model-datalists");
 const modalRootEl = document.getElementById("modal-root");
 const toastRootEl = document.getElementById("toast-root");
 const tabBadgeArtifacts = document.getElementById("tab-badge-artifacts");
@@ -123,13 +136,53 @@ modalRootEl.addEventListener("click", (e) => {
   if (e.target === modalRootEl) closeModal();
 });
 
+// ─── 模型预设 <datalist> 生成 ────────────────────────────────────────────────
+
+function renderModelDatalists() {
+  const presets = (store.modelsMeta && store.modelsMeta.presets) || {};
+  const codex = presets.codex_gpt || [];
+  const claude = [...(presets.antigravity_claude || []), ...(presets.claude_cli || [])];
+  const gemini = presets.antigravity_gemini || [];
+  const all = Array.from(new Set([...codex, ...claude, ...gemini]));
+
+  const buildList = (id, items) =>
+    `<datalist id="${id}">${Array.from(new Set(items))
+      .map((m) => `<option value="${escapeHtml(m)}"></option>`)
+      .join("")}</datalist>`;
+
+  datalistsEl.innerHTML = [
+    buildList("datalist-all-models", all),
+    buildList("datalist-codex-gpt", [...codex, ...all]),
+    buildList("datalist-claude", [...claude, ...all]),
+    buildList("datalist-gemini", [...gemini, ...all]),
+  ].join("");
+}
+
 // ─── 视图渲染协调 ────────────────────────────────────────────────────────────
 
 let topbarComp;
+let chatComp;
 let pipelineComp;
 let workbenchComp;
 let triageComp;
 let terminalComp;
+
+function applyViewMode(mode) {
+  store.viewMode = mode === "pipeline" ? "pipeline" : "chat";
+  const isChat = store.viewMode === "chat";
+  appRootEl.classList.toggle("mode-chat", isChat);
+  viewChatEl.classList.toggle("hidden", !isChat);
+  viewPipelineEl.classList.toggle("hidden", isChat);
+  topbarComp.render();
+  if (isChat) {
+    chatComp.render();
+  } else {
+    pipelineComp.render();
+    terminalComp.render();
+    triageComp.render();
+    if (!workbenchComp.isDirty()) workbenchComp.render();
+  }
+}
 
 function renderTabBadges() {
   const existingArtifacts = (store.artifacts || []).filter((a) => a.exists).length;
@@ -192,10 +245,10 @@ function renderAll({ includeWorkbench = true } = {}) {
   renderTabBadges();
   renderStatusbar();
   topbarComp.render();
+  chatComp.render({ includeDrawer: includeWorkbench });
   pipelineComp.render();
   triageComp.render();
   terminalComp.render();
-  // 避免在工作台编辑期间因无关 SSE 推送打断输入焦点
   if (includeWorkbench && (!workbenchComp.isDirty() || store.activeTab !== "workbench")) {
     workbenchComp.render();
   }
@@ -217,6 +270,17 @@ function upsertJobInStore(job) {
   }
 }
 
+function upsertChatSummary(summary) {
+  if (!summary || !summary.chat_id) return;
+  const idx = store.chats.findIndex((c) => c.chat_id === summary.chat_id);
+  if (idx >= 0) {
+    store.chats[idx] = { ...store.chats[idx], ...summary };
+  } else {
+    store.chats.unshift(summary);
+  }
+  store.chats.sort((a, b) => String(b.updated_at || "").localeCompare(String(a.updated_at || "")));
+}
+
 async function loadProjectScopedData({ notifyWorkbench = true } = {}) {
   if (!store.activeProject) {
     store.coworkState = null;
@@ -225,29 +289,44 @@ async function loadProjectScopedData({ notifyWorkbench = true } = {}) {
     store.reviewTags = null;
     store.jobs = [];
     store.selectedJobId = null;
+    store.chats = [];
+    store.activeChatId = null;
+    store.activeChatDetail = null;
     renderAll({ includeWorkbench: true });
     return;
   }
 
   const results = await Promise.allSettled([
     api.getState(),
+    api.getModels(),
     api.listArtifacts(),
     api.getGitStatus(),
     api.getReviewTags(),
     api.listJobs(),
+    api.listChats(),
   ]);
 
-  const [stateRes, artRes, gitRes, revRes, jobsRes] = results;
+  const [stateRes, modelsRes, artRes, gitRes, revRes, jobsRes, chatsRes] = results;
 
   if (stateRes.status === "fulfilled") {
     store.coworkState = stateRes.value;
     store.routing = stateRes.value.routing || store.routing;
+    if (stateRes.value.leader_prompt_preview) {
+      store.leaderPromptPreview = stateRes.value.leader_prompt_preview;
+    }
   } else if (stateRes.reason && stateRes.reason.status === 409) {
     store.activeProject = null;
     renderAll({ includeWorkbench: true });
     return;
   }
 
+  if (modelsRes.status === "fulfilled") {
+    store.modelsMeta = modelsRes.value;
+    if (modelsRes.value.leader_prompt_preview) {
+      store.leaderPromptPreview = modelsRes.value.leader_prompt_preview;
+    }
+    renderModelDatalists();
+  }
   if (artRes.status === "fulfilled") {
     store.artifacts = artRes.value.artifacts || [];
   }
@@ -265,16 +344,38 @@ async function loadProjectScopedData({ notifyWorkbench = true } = {}) {
       store.selectedJobId = store.jobs[0] ? store.jobs[0].job_id : null;
     }
   }
+  if (chatsRes.status === "fulfilled") {
+    store.chats = chatsRes.value.chats || [];
+    if (store.activeChatId && !store.chats.some((c) => c.chat_id === store.activeChatId)) {
+      store.activeChatId = null;
+      store.activeChatDetail = null;
+    }
+    if (!store.activeChatId && store.chats.length > 0) {
+      store.activeChatId = store.chats[0].chat_id;
+    }
+    if (store.activeChatId) {
+      try {
+        store.activeChatDetail = await api.getChat(store.activeChatId);
+      } catch (_) {
+        store.activeChatDetail = null;
+      }
+    }
+  }
 
   renderAll({ includeWorkbench: false });
   if (notifyWorkbench) {
     workbenchComp.onProjectChanged();
+    chatComp.onProjectChanged();
   } else if (!workbenchComp.isDirty()) {
     workbenchComp.render();
   }
 }
 
 const actions = {
+  setViewMode(mode) {
+    applyViewMode(mode);
+  },
+
   toggleTheme() {
     store.theme = store.theme === "dark" ? "light" : "dark";
     applyTheme(store.theme);
@@ -290,6 +391,8 @@ const actions = {
       const projList = await api.listProjects();
       store.projects = projList.projects || [];
       store.selectedJobId = null;
+      store.activeChatId = null;
+      store.activeChatDetail = null;
       toast("已切换活动项目", "success", res.project ? res.project.name : res.active_project);
       await loadProjectScopedData({ notifyWorkbench: true });
     } catch (err) {
@@ -305,6 +408,8 @@ const actions = {
       const projList = await api.listProjects();
       store.projects = projList.projects || [];
       store.activeProject = projList.active_project;
+      store.activeChatId = null;
+      store.activeChatDetail = null;
       if (result.data.state) {
         store.coworkState = result.data.state;
       }
@@ -324,19 +429,25 @@ const actions = {
     store.patchingConfig = true;
     topbarComp.render();
     try {
-      const updated = await api.patchStateConfig(patch);
-      store.coworkState = updated;
+      const updated = await api.updateConfig(patch);
+      store.coworkState = updated.state || updated;
       store.routing = updated.routing || store.routing;
+      if (updated.leader_prompt_preview) {
+        store.leaderPromptPreview = updated.leader_prompt_preview;
+      }
       const changedText = Object.keys(patch)
         .map((k) => CONFIG_FIELD_LABELS[k] || k)
         .join("、");
       toast("配置已保存", "success", changedText);
+      return updated;
     } catch (err) {
       toast("配置更新失败", "error", err.detail || err.message);
+      throw err;
     } finally {
       store.patchingConfig = false;
       topbarComp.render();
       pipelineComp.render();
+      chatComp.render({ includeDrawer: false });
     }
   },
 
@@ -369,8 +480,12 @@ const actions = {
       const st = await api.getState();
       store.coworkState = st;
       store.routing = st.routing || store.routing;
+      if (st.leader_prompt_preview) {
+        store.leaderPromptPreview = st.leader_prompt_preview;
+      }
       topbarComp.render();
       pipelineComp.render();
+      chatComp.render({ includeDrawer: false });
     } catch (_) {}
   },
 
@@ -381,6 +496,7 @@ const actions = {
       store.artifacts = res.artifacts || [];
       renderTabBadges();
       pipelineComp.render();
+      chatComp.render({ includeDrawer: true });
       if (!workbenchComp.isDirty()) {
         workbenchComp.render();
       }
@@ -400,6 +516,7 @@ const actions = {
     } finally {
       store.refreshingGit = false;
       if (!workbenchComp.isDirty()) workbenchComp.render();
+      chatComp.render({ includeDrawer: true });
     }
   },
 
@@ -410,6 +527,7 @@ const actions = {
       renderTabBadges();
       pipelineComp.render();
       triageComp.render();
+      chatComp.render({ includeDrawer: true });
     } catch (_) {}
   },
 
@@ -446,6 +564,9 @@ const actions = {
       toast("已发送取消任务指令", "warning", jobId);
       terminalComp.render();
       pipelineComp.render();
+      if (store.activeChatId) {
+        await actions.loadChat(store.activeChatId, { silent: true });
+      }
     } catch (err) {
       toast("取消任务失败", "error", err.detail || err.message);
     }
@@ -461,13 +582,109 @@ const actions = {
     pipelineComp.render();
   },
 
+  // ─── Multi-Session Chat Actions ──────────────────────────────────────────
+
+  async createChat(payload = {}) {
+    const detail = await api.createChat(payload);
+    store.activeChatId = detail.chat_id;
+    store.activeChatDetail = detail;
+    upsertChatSummary({
+      chat_id: detail.chat_id,
+      title: detail.title,
+      role: detail.role,
+      created_at: detail.created_at,
+      updated_at: detail.updated_at,
+      message_count: (detail.messages || []).length,
+      thread_id: detail.thread_id,
+      last_message_preview: "",
+      active_job_id: detail.active_job_id,
+    });
+    chatComp.render({ includeDrawer: false });
+    return detail;
+  },
+
+  async loadChat(chatId, { silent = false } = {}) {
+    if (!chatId || !store.activeProject) return null;
+    try {
+      const detail = await api.getChat(chatId);
+      store.activeChatId = detail.chat_id;
+      store.activeChatDetail = detail;
+      chatComp.render({ includeDrawer: false });
+      return detail;
+    } catch (err) {
+      if (!silent) {
+        toast("加载对话失败", "error", err.detail || err.message);
+      }
+      return null;
+    }
+  },
+
+  async renameChat(chatId, title) {
+    try {
+      const detail = await api.updateChat(chatId, { title });
+      upsertChatSummary({
+        chat_id: detail.chat_id,
+        title: detail.title,
+        role: detail.role,
+        updated_at: detail.updated_at,
+      });
+      if (store.activeChatId === chatId) {
+        store.activeChatDetail = detail;
+      }
+      chatComp.render({ includeDrawer: false });
+      toast("已重命名对话", "success", title);
+    } catch (err) {
+      toast("重命名失败", "error", err.detail || err.message);
+    }
+  },
+
+  async deleteChat(chatId) {
+    try {
+      await api.deleteChat(chatId);
+      store.chats = store.chats.filter((c) => c.chat_id !== chatId);
+      if (store.activeChatId === chatId) {
+        store.activeChatId = store.chats[0] ? store.chats[0].chat_id : null;
+        store.activeChatDetail = store.activeChatId
+          ? await api.getChat(store.activeChatId).catch(() => null)
+          : null;
+      }
+      chatComp.render({ includeDrawer: false });
+      toast("已删除对话", "success");
+    } catch (err) {
+      toast("删除对话失败", "error", err.detail || err.message);
+    }
+  },
+
+  async sendChatMessage(chatId, payload) {
+    const res = await api.sendChatMessage(chatId, payload);
+    if (res.job) {
+      upsertJobInStore(res.job);
+      store.selectedJobId = res.job.job_id;
+    }
+    if (store.activeChatId === chatId) {
+      await actions.loadChat(chatId, { silent: true });
+    }
+    try {
+      const listRes = await api.listChats();
+      store.chats = listRes.chats || store.chats;
+    } catch (_) {}
+    chatComp.render({ includeDrawer: false });
+    pipelineComp.render();
+    terminalComp.render();
+    return res;
+  },
+
   switchTab(tab) {
     setActiveTab(tab);
   },
 
   openArtifactInWorkbench(name) {
-    setActiveTab("workbench");
-    workbenchComp.openArtifact(name);
+    if (store.viewMode === "chat") {
+      chatComp.openDrawerArtifact(name);
+    } else {
+      setActiveTab("workbench");
+      workbenchComp.openArtifact(name);
+    }
   },
 };
 
@@ -482,12 +699,13 @@ const ctx = {
 // ─── 初始化子组件 ────────────────────────────────────────────────────────────
 
 topbarComp = createTopbar(topbarEl, ctx);
+chatComp = createChatView(viewChatEl, ctx);
 pipelineComp = createPipeline(pipelineEl, ctx, quickstartEl);
 workbenchComp = createWorkbench(workbenchEl, ctx);
 triageComp = createTriage(triageEl, ctx);
 terminalComp = createTerminal(terminalEl, ctx);
 
-// 主工作区标签切换
+// 流水线工作区标签切换
 document.querySelectorAll(".tab-btn").forEach((btn) => {
   btn.addEventListener("click", () => {
     setActiveTab(btn.dataset.tab || "workbench");
@@ -502,9 +720,13 @@ window.addEventListener("keydown", (e) => {
     return;
   }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
-    if (store.activeTab === "workbench" && !modalOpen) {
-      e.preventDefault();
-      workbenchComp.saveIfActive();
+    if (!modalOpen) {
+      if (store.viewMode === "chat") {
+        if (chatComp.saveDrawerIfActive()) e.preventDefault();
+      } else if (store.activeTab === "workbench") {
+        e.preventDefault();
+        workbenchComp.saveIfActive();
+      }
     }
   }
 });
@@ -529,6 +751,7 @@ const globalSse = createGlobalEventClient({
         } else {
           topbarComp.render();
           pipelineComp.render();
+          chatComp.render({ includeDrawer: false });
         }
         break;
       }
@@ -537,6 +760,8 @@ const globalSse = createGlobalEventClient({
         store.coworkState = payload.state || null;
         store.routing = payload.routing || store.routing;
         store.selectedJobId = null;
+        store.activeChatId = null;
+        store.activeChatDetail = null;
         try {
           const list = await api.listProjects();
           store.projects = list.projects || [];
@@ -545,10 +770,14 @@ const globalSse = createGlobalEventClient({
         break;
       }
       case "state_updated": {
-        store.coworkState = payload;
+        store.coworkState = payload.state || payload;
         store.routing = payload.routing || store.routing;
+        if (payload.leader_prompt_preview) {
+          store.leaderPromptPreview = payload.leader_prompt_preview;
+        }
         topbarComp.render();
         pipelineComp.render();
+        chatComp.render({ includeDrawer: false });
         break;
       }
       case "quota_updated": {
@@ -562,11 +791,35 @@ const globalSse = createGlobalEventClient({
         await actions.refreshArtifacts();
         if (payload && payload.name) {
           workbenchComp.onExternalArtifactUpdated(payload.name);
+          chatComp.onExternalArtifactUpdated(payload.name);
           if (payload.name === "05_REVIEW_REPORT.md") {
             await actions.refreshReviewTags();
           }
           if (payload.name === "STATE.json") {
             await actions.refreshState();
+          }
+        }
+        break;
+      }
+      case "chat_updated": {
+        if (!payload) break;
+        if (payload.action === "deleted") {
+          store.chats = store.chats.filter((c) => c.chat_id !== payload.chat_id);
+          if (store.activeChatId === payload.chat_id) {
+            store.activeChatId = store.chats[0] ? store.chats[0].chat_id : null;
+            store.activeChatDetail = store.activeChatId
+              ? await api.getChat(store.activeChatId).catch(() => null)
+              : null;
+          }
+          chatComp.render({ includeDrawer: false });
+        } else {
+          if (payload.chat) {
+            upsertChatSummary(payload.chat);
+          }
+          if (payload.chat_id && payload.chat_id === store.activeChatId) {
+            await actions.loadChat(payload.chat_id, { silent: true });
+          } else {
+            chatComp.render({ includeDrawer: false });
           }
         }
         break;
@@ -587,6 +840,9 @@ const globalSse = createGlobalEventClient({
           actions.refreshGit(),
           actions.refreshArtifacts(),
           actions.refreshReviewTags(),
+          payload && payload.chat_id && payload.chat_id === store.activeChatId
+            ? actions.loadChat(payload.chat_id, { silent: true })
+            : Promise.resolve(),
         ]);
         break;
       }
@@ -600,12 +856,13 @@ const globalSse = createGlobalEventClient({
 
 async function bootstrap() {
   applyTheme(store.theme);
-  renderAll({ includeWorkbench: true });
+  applyViewMode("chat");
 
-  const [healthRes, projRes, quotaRes] = await Promise.allSettled([
+  const [healthRes, projRes, quotaRes, modelsRes] = await Promise.allSettled([
     api.getHealth(),
     api.listProjects(),
     api.getQuota(false),
+    api.getModels(),
   ]);
 
   if (healthRes.status === "fulfilled") {
@@ -619,6 +876,13 @@ async function bootstrap() {
     store.quota = quotaRes.value;
     store.routing = quotaRes.value.routing || store.routing;
   }
+  if (modelsRes.status === "fulfilled") {
+    store.modelsMeta = modelsRes.value;
+    if (modelsRes.value.leader_prompt_preview) {
+      store.leaderPromptPreview = modelsRes.value.leader_prompt_preview;
+    }
+    renderModelDatalists();
+  }
 
   await loadProjectScopedData({ notifyWorkbench: true });
   globalSse.start();
@@ -627,6 +891,7 @@ async function bootstrap() {
 window.addEventListener("beforeunload", () => {
   globalSse.stop();
   terminalComp.dispose();
+  chatComp.dispose();
 });
 
 bootstrap();

@@ -19,8 +19,15 @@ from typing import Any, Callable
 
 from server.state import (
     STANDARD_ROLES,
+    VALID_EFFORTS,
     VALID_TRANSPORTS,
+    build_stage_routing_prompt_block,
+    chat_to_summary,
+    extract_routing_snapshot,
     init_or_load_state,
+    load_chat,
+    mutate_chat,
+    normalize_stage_models,
     update_state,
     utc_now,
 )
@@ -37,6 +44,8 @@ TERMINAL_JOB_STATUSES = frozenset({"completed", "failed", "cancelled"})
 
 _ISO_TS_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z")
 _PCT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*%")
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_ROLE_PREFIX_RE = re.compile(r"^(\[[a-zA-Z0-9_-]+\]\s+)(.*)$")
 _THREAD_ID_RE = re.compile(
     r'"(?:thread_id|conversation_id|session_id)"\s*:\s*"([^"]+)"'
 )
@@ -477,6 +486,7 @@ class CommandSpec:
     cwd: str
     transport: str
     model: str
+    effort: str = DEFAULT_EFFORT
     fallback_used: bool = False
     fallback_reason: str = ""
     env: dict[str, str] | None = None
@@ -487,9 +497,26 @@ def _build_codex_argv(
     *,
     sandbox: str,
     model: str | None = None,
+    effort: str | None = None,
+    resume_thread_id: str | None = None,
     codex_bin: str | None = None,
 ) -> list[str]:
     bin_path = codex_bin or find_codex_bin() or "codex"
+    if resume_thread_id:
+        argv = [
+            bin_path,
+            "exec",
+            "resume",
+            "--skip-git-repo-check",
+            "--json",
+        ]
+        if model:
+            argv.extend(["-m", model])
+        if effort:
+            argv.extend(["-c", f"model_reasoning_effort={effort}"])
+        argv.extend([resume_thread_id, "-"])
+        return argv
+
     argv = [
         bin_path,
         "exec",
@@ -502,6 +529,8 @@ def _build_codex_argv(
     ]
     if model:
         argv.extend(["-m", model])
+    if effort:
+        argv.extend(["-c", f"model_reasoning_effort={effort}"])
     argv.append("-")
     return argv
 
@@ -510,8 +539,9 @@ def _build_agy_argv(
     *,
     agent: str,
     model: str,
-    effort: str = DEFAULT_EFFORT,
+    effort: str | None = DEFAULT_EFFORT,
     accept_edits: bool = False,
+    resume_thread_id: str | None = None,
     agy_bin: str | None = None,
 ) -> list[str]:
     bin_path = agy_bin or find_agy_bin() or "agy"
@@ -522,13 +552,14 @@ def _build_agy_argv(
         agent,
         "--model",
         model,
-        "--effort",
-        effort,
-        "--sandbox",
-        "--disable-slash-commands",
     ]
+    if effort:
+        argv.extend(["--effort", effort])
+    argv.extend(["--sandbox", "--disable-slash-commands"])
     if accept_edits:
         argv.extend(["--mode", "accept-edits"])
+    if resume_thread_id:
+        argv.extend(["--conversation", resume_thread_id])
     return argv
 
 
@@ -536,6 +567,8 @@ def _build_claude_argv(
     *,
     mode: str = "review",
     model: str | None = None,
+    effort: str | None = None,
+    resume_thread_id: str | None = None,
     claude_bin: str | None = None,
 ) -> list[str]:
     bin_path = claude_bin or find_claude_bin() or "claude"
@@ -570,7 +603,34 @@ def _build_claude_argv(
         ]
     if model and model != "claude-cli":
         argv.extend(["--model", model])
+    if effort:
+        argv.extend(["--effort", effort])
+    if resume_thread_id:
+        argv.extend(["--resume", resume_thread_id])
     return argv
+
+
+def _pick_claude_model(
+    decision: dict[str, Any],
+    stage_model: str | None,
+    override: str | None,
+) -> tuple[str, str | None]:
+    """Return `(display_model, cli_model_arg)` respecting quota fallback & stage_models."""
+    if decision["transport"] == "antigravity-exec":
+        if decision["fallback_used"] and decision["model"] == GEMINI_NEON_MODEL:
+            chosen = override or GEMINI_NEON_MODEL
+        else:
+            chosen = override or stage_model or decision["model"]
+        return chosen, chosen
+
+    if override:
+        return override, override
+    if decision["fallback_used"]:
+        if stage_model and stage_model != CLAUDE_AGY_DEFAULT_MODEL:
+            return stage_model, stage_model
+        return "claude-cli", None
+    chosen = stage_model or "claude-cli"
+    return chosen, (None if chosen == "claude-cli" else chosen)
 
 
 def build_role_commands(
@@ -583,6 +643,9 @@ def build_role_commands(
     allow_neon_fallback: bool = False,
     usage: dict[str, Any] | None = None,
     model_override: str | None = None,
+    effort_override: str | None = None,
+    stage_models: dict[str, dict[str, str]] | None = None,
+    resume_thread_id: str | None = None,
     binaries: dict[str, str | None] | None = None,
 ) -> list[CommandSpec]:
     """Assemble one (or two for `reviewer_dual`) native CLI CommandSpec(s) for a role."""
@@ -590,26 +653,39 @@ def build_role_commands(
         raise ValueError(
             f"Unsupported role {role!r}; expected one of: {', '.join(STANDARD_ROLES)}"
         )
+    if effort_override is not None and effort_override not in VALID_EFFORTS:
+        raise ValueError(
+            f"Unsupported effort {effort_override!r}; expected one of: {', '.join(VALID_EFFORTS)}"
+        )
 
     bins = binaries or detect_binaries()
     cwd = str(project_root.resolve())
+    sm = normalize_stage_models(stage_models)
 
     if role == "leader":
+        cfg = sm["leader"]
+        eff_effort = effort_override or cfg["effort"]
         if active_leader == "antigravity":
             decision = resolve_claude_transport(
                 claude_transport, usage, allow_neon_fallback=False, role="leader"
             )
-            chosen_model = model_override or decision["model"]
+            display_model, cli_model = _pick_claude_model(
+                decision, cfg["model"], model_override
+            )
             if decision["transport"] == "antigravity-exec":
                 argv = _build_agy_argv(
                     agent="cowork-readonly",
-                    model=chosen_model,
+                    model=display_model,
+                    effort=eff_effort,
+                    resume_thread_id=resume_thread_id,
                     agy_bin=bins.get("agy"),
                 )
             else:
                 argv = _build_claude_argv(
                     mode="review",
-                    model=model_override,
+                    model=cli_model,
+                    effort=eff_effort,
+                    resume_thread_id=resume_thread_id,
                     claude_bin=bins.get("claude"),
                 )
             return [
@@ -619,15 +695,19 @@ def build_role_commands(
                     stdin_text=prompt,
                     cwd=cwd,
                     transport=decision["transport"],
-                    model=chosen_model,
+                    model=display_model,
+                    effort=eff_effort,
                     fallback_used=decision["fallback_used"],
                     fallback_reason=decision["reason"],
                 )
             ]
         if active_leader == "claude":
+            chosen_model = model_override or cfg["model"]
             argv = _build_claude_argv(
                 mode="review",
-                model=model_override,
+                model=chosen_model,
+                effort=eff_effort,
+                resume_thread_id=resume_thread_id,
                 claude_bin=bins.get("claude"),
             )
             return [
@@ -637,16 +717,20 @@ def build_role_commands(
                     stdin_text=prompt,
                     cwd=cwd,
                     transport="claude-review",
-                    model=model_override or "claude-cli",
+                    model=chosen_model or "claude-cli",
+                    effort=eff_effort,
                     fallback_used=False,
                     fallback_reason="Leader host set to claude",
                 )
             ]
         # Default: codex leader
+        chosen_model = model_override or cfg["model"]
         argv = _build_codex_argv(
             project_root,
             sandbox="workspace-write",
-            model=model_override,
+            model=chosen_model,
+            effort=eff_effort,
+            resume_thread_id=resume_thread_id,
             codex_bin=bins.get("codex"),
         )
         return [
@@ -656,28 +740,37 @@ def build_role_commands(
                 stdin_text=prompt,
                 cwd=cwd,
                 transport="codex-exec",
-                model=model_override or "codex-default",
+                model=chosen_model or "codex-default",
+                effort=eff_effort,
                 fallback_used=False,
                 fallback_reason="Leader host set to codex",
             )
         ]
 
     if role == "designer":
+        cfg = sm["designer"]
+        eff_effort = effort_override or cfg["effort"]
         decision = resolve_claude_transport(
             claude_transport, usage, allow_neon_fallback=False, role="designer"
         )
-        chosen_model = model_override or decision["model"]
+        display_model, cli_model = _pick_claude_model(
+            decision, cfg["model"], model_override
+        )
         if decision["transport"] == "antigravity-exec":
             argv = _build_agy_argv(
                 agent="cowork-readonly",
-                model=chosen_model,
+                model=display_model,
+                effort=eff_effort,
                 accept_edits=False,
+                resume_thread_id=resume_thread_id,
                 agy_bin=bins.get("agy"),
             )
         else:
             argv = _build_claude_argv(
                 mode="review",
-                model=model_override,
+                model=cli_model,
+                effort=eff_effort,
+                resume_thread_id=resume_thread_id,
                 claude_bin=bins.get("claude"),
             )
         return [
@@ -687,17 +780,23 @@ def build_role_commands(
                 stdin_text=prompt,
                 cwd=cwd,
                 transport=decision["transport"],
-                model=chosen_model,
+                model=display_model,
+                effort=eff_effort,
                 fallback_used=decision["fallback_used"],
                 fallback_reason=decision["reason"],
             )
         ]
 
     if role == "operator_backend":
+        cfg = sm["operator_backend"]
+        eff_effort = effort_override or cfg["effort"]
+        chosen_model = model_override or cfg["model"]
         argv = _build_codex_argv(
             project_root,
             sandbox="workspace-write",
-            model=model_override,
+            model=chosen_model,
+            effort=eff_effort,
+            resume_thread_id=resume_thread_id,
             codex_bin=bins.get("codex"),
         )
         return [
@@ -707,31 +806,40 @@ def build_role_commands(
                 stdin_text=prompt,
                 cwd=cwd,
                 transport="codex-exec",
-                model=model_override or "codex-default",
+                model=chosen_model or "codex-default",
+                effort=eff_effort,
                 fallback_used=False,
                 fallback_reason="Backend operator routes to codex exec (workspace-write)",
             )
         ]
 
     if role == "operator_frontend":
+        cfg = sm["operator_frontend"]
+        eff_effort = effort_override or cfg["effort"]
         decision = resolve_claude_transport(
             claude_transport,
             usage,
             allow_neon_fallback=allow_neon_fallback,
             role="operator_frontend",
         )
-        chosen_model = model_override or decision["model"]
+        display_model, cli_model = _pick_claude_model(
+            decision, cfg["model"], model_override
+        )
         if decision["transport"] == "antigravity-exec":
             argv = _build_agy_argv(
                 agent="cowork-frontend-op",
-                model=chosen_model,
+                model=display_model,
+                effort=eff_effort,
                 accept_edits=True,
+                resume_thread_id=resume_thread_id,
                 agy_bin=bins.get("agy"),
             )
         else:
             argv = _build_claude_argv(
                 mode="edit",
-                model=model_override,
+                model=cli_model,
+                effort=eff_effort,
+                resume_thread_id=resume_thread_id,
                 claude_bin=bins.get("claude"),
             )
         return [
@@ -741,18 +849,23 @@ def build_role_commands(
                 stdin_text=prompt,
                 cwd=cwd,
                 transport=decision["transport"],
-                model=chosen_model,
+                model=display_model,
+                effort=eff_effort,
                 fallback_used=decision["fallback_used"],
                 fallback_reason=decision["reason"],
             )
         ]
 
     if role == "writer":
-        chosen_model = model_override or GEMINI_NEON_MODEL
+        cfg = sm["writer"]
+        eff_effort = effort_override or cfg["effort"]
+        chosen_model = model_override or cfg["model"] or GEMINI_NEON_MODEL
         argv = _build_agy_argv(
             agent="cowork-writer",
             model=chosen_model,
+            effort=eff_effort,
             accept_edits=True,
+            resume_thread_id=resume_thread_id,
             agy_bin=bins.get("agy"),
         )
         return [
@@ -763,27 +876,36 @@ def build_role_commands(
                 cwd=cwd,
                 transport="antigravity-exec",
                 model=chosen_model,
+                effort=eff_effort,
                 fallback_used=False,
                 fallback_reason="Writer routes to Gemini via cowork-writer agent",
             )
         ]
 
     if role == "reviewer_claude":
+        cfg = sm["reviewer_claude"]
+        eff_effort = effort_override or cfg["effort"]
         decision = resolve_claude_transport(
             claude_transport, usage, allow_neon_fallback=False, role="reviewer_claude"
         )
-        chosen_model = model_override or decision["model"]
+        display_model, cli_model = _pick_claude_model(
+            decision, cfg["model"], model_override
+        )
         if decision["transport"] == "antigravity-exec":
             argv = _build_agy_argv(
                 agent="cowork-readonly",
-                model=chosen_model,
+                model=display_model,
+                effort=eff_effort,
                 accept_edits=False,
+                resume_thread_id=resume_thread_id,
                 agy_bin=bins.get("agy"),
             )
         else:
             argv = _build_claude_argv(
                 mode="review",
-                model=model_override,
+                model=cli_model,
+                effort=eff_effort,
+                resume_thread_id=resume_thread_id,
                 claude_bin=bins.get("claude"),
             )
         return [
@@ -793,17 +915,23 @@ def build_role_commands(
                 stdin_text=prompt,
                 cwd=cwd,
                 transport=decision["transport"],
-                model=chosen_model,
+                model=display_model,
+                effort=eff_effort,
                 fallback_used=decision["fallback_used"],
                 fallback_reason=decision["reason"],
             )
         ]
 
     if role == "reviewer_gpt":
+        cfg = sm["reviewer_gpt"]
+        eff_effort = effort_override or cfg["effort"]
+        chosen_model = model_override or cfg["model"]
         argv = _build_codex_argv(
             project_root,
             sandbox="read-only",
-            model=model_override,
+            model=chosen_model,
+            effort=eff_effort,
+            resume_thread_id=resume_thread_id,
             codex_bin=bins.get("codex"),
         )
         return [
@@ -813,13 +941,14 @@ def build_role_commands(
                 stdin_text=prompt,
                 cwd=cwd,
                 transport="codex-exec",
-                model=model_override or "codex-default",
+                model=chosen_model or "codex-default",
+                effort=eff_effort,
                 fallback_used=False,
                 fallback_reason="GPT reviewer routes to codex exec (read-only)",
             )
         ]
 
-    # reviewer_dual: parallel zero-context Claude + GPT reviewers
+    # reviewer_dual: parallel zero-context Claude + GPT reviewers with independent stage_models
     claude_spec = build_role_commands(
         "reviewer_claude",
         prompt,
@@ -829,6 +958,8 @@ def build_role_commands(
         allow_neon_fallback=False,
         usage=usage,
         model_override=model_override,
+        effort_override=effort_override,
+        stage_models=sm,
         binaries=bins,
     )[0]
     gpt_spec = build_role_commands(
@@ -840,6 +971,8 @@ def build_role_commands(
         allow_neon_fallback=False,
         usage=usage,
         model_override=None,
+        effort_override=effort_override,
+        stage_models=sm,
         binaries=bins,
     )[0]
     return [claude_spec, gpt_spec]
@@ -897,6 +1030,126 @@ class EventBus:
 # ─── Async Background JobManager ─────────────────────────────────────────────
 
 
+def _extract_content_blocks_text(content: Any) -> str | None:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict):
+                txt = item.get("text")
+                if isinstance(txt, str):
+                    parts.append(txt)
+        return "\n".join(parts) if parts else None
+    return None
+
+
+def _extract_json_event_text(obj: Any) -> tuple[bool, str | None]:
+    """Parse structured CLI JSON/JSONL stdout events, stripping control noise."""
+    if not isinstance(obj, dict):
+        return False, None
+
+    ev_type = str(obj.get("type") or "").strip().lower()
+
+    if ev_type == "item.completed" and isinstance(obj.get("item"), dict):
+        item = obj["item"]
+        item_type = str(item.get("type") or "").strip().lower()
+        if item_type in {"agent_message", "message", "assistant_message", "output_text"}:
+            if isinstance(item.get("text"), str):
+                return True, item["text"]
+            extracted = _extract_content_blocks_text(item.get("content"))
+            return True, extracted
+        return True, None
+
+    if ev_type in {
+        "thread.started",
+        "turn.started",
+        "turn.completed",
+        "turn.failed",
+        "item.started",
+        "item.updated",
+        "system",
+        "init",
+        "ping",
+        "usage",
+        "error",
+    }:
+        return True, None
+
+    if ev_type == "result" and "result" in obj:
+        res = obj.get("result")
+        return True, res if isinstance(res, str) else None
+
+    if ev_type == "assistant" and isinstance(obj.get("message"), dict):
+        return True, _extract_content_blocks_text(obj["message"].get("content"))
+
+    # Pure session/thread metadata JSON object without user-facing content
+    if any(k in obj for k in ("thread_id", "conversation_id", "session_id")) and not any(
+        k in obj for k in ("text", "result", "content", "message")
+    ):
+        return True, None
+
+    return False, None
+
+
+def extract_assistant_output(
+    logs: list[dict[str, Any]],
+    *,
+    status: str = "completed",
+    error: str | None = None,
+) -> str:
+    """Extract clean Markdown assistant output from job logs, stripping CLI control noise."""
+    output_lines: list[str] = []
+    stderr_lines: list[str] = []
+
+    for entry in logs:
+        stream = entry.get("stream")
+        raw_text = str(entry.get("text") or "")
+        clean = _ANSI_ESCAPE_RE.sub("", raw_text)
+
+        if stream == "stderr":
+            if clean.strip():
+                stderr_lines.append(clean)
+            continue
+        if stream != "stdout":
+            continue
+
+        prefix = ""
+        body = clean
+        prefix_match = _ROLE_PREFIX_RE.match(clean)
+        if prefix_match:
+            prefix = prefix_match.group(1)
+            body = prefix_match.group(2)
+
+        stripped_body = body.strip()
+        if stripped_body.startswith("{") and stripped_body.endswith("}"):
+            try:
+                parsed = json.loads(stripped_body)
+            except json.JSONDecodeError:
+                parsed = None
+            if parsed is not None:
+                handled, extracted = _extract_json_event_text(parsed)
+                if handled:
+                    if extracted:
+                        output_lines.append(f"{prefix}{extracted}" if prefix else extracted)
+                    continue
+
+        output_lines.append(clean)
+
+    final_text = "\n".join(output_lines).strip()
+    if final_text:
+        return final_text
+    if status == "cancelled":
+        return error or "Cancelled by user"
+    if status == "failed":
+        if stderr_lines:
+            return "\n".join(stderr_lines).strip()
+        return error or "Job failed"
+    return ""
+
+
 @dataclass
 class JobRecord:
     job_id: str
@@ -905,9 +1158,14 @@ class JobRecord:
     prompt: str
     transport: str
     model: str
+    effort: str
     fallback_used: bool
     fallback_reason: str
     commands: list[list[str]]
+    injected_routing: bool = False
+    chat_id: str | None = None
+    assistant_message_id: str | None = None
+    on_complete: Callable[["JobRecord"], None] | None = None
     status: str = "queued"
     created_at: str = field(default_factory=utc_now)
     started_at: str | None = None
@@ -935,6 +1193,9 @@ class JobRecord:
                 "prompt_preview": self.prompt[:200],
                 "transport": self.transport,
                 "model": self.model,
+                "effort": self.effort,
+                "injected_routing": self.injected_routing,
+                "chat_id": self.chat_id,
                 "fallback_used": self.fallback_used,
                 "fallback_reason": self.fallback_reason,
                 "commands": self.commands,
@@ -1070,7 +1331,15 @@ class JobManager:
         claude_transport: str | None = None,
         allow_neon_fallback: bool | None = None,
         model_override: str | None = None,
+        effort_override: str | None = None,
         review_tag_id: str | None = None,
+        resume_thread_id: str | None = None,
+        inject_routing_block: str | None = None,
+        auto_inject_routing: bool = True,
+        chat_id: str | None = None,
+        assistant_message_id: str | None = None,
+        on_complete: Callable[[JobRecord], None] | None = None,
+        before_start: Callable[[JobRecord], None] | None = None,
     ) -> dict[str, Any]:
         if role not in STANDARD_ROLES:
             raise ValueError(
@@ -1078,6 +1347,10 @@ class JobManager:
             )
         if not isinstance(prompt, str) or not prompt.strip():
             raise ValueError("prompt must be a non-empty string")
+        if effort_override is not None and effort_override not in VALID_EFFORTS:
+            raise ValueError(
+                f"effort must be one of: {', '.join(VALID_EFFORTS)}"
+            )
 
         root = project_root.resolve()
         state = init_or_load_state(root, persist_if_missing=True)
@@ -1089,20 +1362,40 @@ class JobManager:
             else bool(state.get("frontend_fallback_neon", False))
         )
         active_leader = str(state.get("active_leader", "codex"))
+        stage_models = normalize_stage_models(state.get("stage_models"))
+
+        if inject_routing_block is not None:
+            routing_block = inject_routing_block
+        elif auto_inject_routing and role == "leader":
+            routing_state = {
+                **state,
+                "claude_transport": eff_transport,
+                "frontend_fallback_neon": eff_neon,
+                "stage_models": stage_models,
+            }
+            routing_block = build_stage_routing_prompt_block(routing_state)
+        else:
+            routing_block = ""
+
+        effective_prompt = f"{routing_block}\n\n{prompt}" if routing_block else prompt
 
         specs = build_role_commands(
             role,
-            prompt,
+            effective_prompt,
             root,
             active_leader=active_leader,
             claude_transport=eff_transport,
             allow_neon_fallback=eff_neon,
             usage=usage,
             model_override=model_override,
+            effort_override=effort_override,
+            stage_models=stage_models,
+            resume_thread_id=resume_thread_id,
         )
 
         transport_label = "+".join(dict.fromkeys(s.transport for s in specs))
         model_label = "+".join(dict.fromkeys(s.model for s in specs))
+        effort_label = "+".join(dict.fromkeys(s.effort for s in specs if s.effort)) or DEFAULT_EFFORT
         fallback_used = any(s.fallback_used for s in specs)
         fallback_reason = "; ".join(
             dict.fromkeys(s.fallback_reason for s in specs if s.fallback_reason)
@@ -1116,6 +1409,11 @@ class JobManager:
             prompt=prompt,
             transport=transport_label,
             model=model_label,
+            effort=effort_label,
+            injected_routing=bool(routing_block),
+            chat_id=chat_id,
+            assistant_message_id=assistant_message_id,
+            on_complete=on_complete,
             fallback_used=fallback_used,
             fallback_reason=fallback_reason,
             commands=[s.argv for s in specs],
@@ -1132,6 +1430,9 @@ class JobManager:
         except Exception:
             pass
 
+        if before_start is not None:
+            before_start(job)
+
         summary = job.to_summary()
         self._event_bus.publish("job_started", summary)
 
@@ -1143,6 +1444,205 @@ class JobManager:
         )
         worker.start()
         return summary
+
+    def send_chat_message(
+        self,
+        *,
+        project_root: Path,
+        chat_id: str,
+        content: str,
+        usage: dict[str, Any] | None = None,
+        role_override: str | None = None,
+        model_override: str | None = None,
+        effort_override: str | None = None,
+        claude_transport: str | None = None,
+        frontend_fallback_neon: bool | None = None,
+    ) -> dict[str, Any]:
+        """Append user + assistant messages, apply Strategy A routing injection, and launch job."""
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("content must be a non-empty string")
+        if role_override is not None and role_override not in STANDARD_ROLES:
+            raise ValueError(
+                f"role must be one of: {', '.join(STANDARD_ROLES)}"
+            )
+        if effort_override is not None and effort_override not in VALID_EFFORTS:
+            raise ValueError(
+                f"effort must be one of: {', '.join(VALID_EFFORTS)}"
+            )
+        if claude_transport is not None and claude_transport not in VALID_TRANSPORTS:
+            raise ValueError(
+                f"claude_transport must be one of: {', '.join(VALID_TRANSPORTS)}"
+            )
+        if frontend_fallback_neon is not None and not isinstance(frontend_fallback_neon, bool):
+            raise ValueError("frontend_fallback_neon must be a boolean")
+
+        root = project_root.resolve()
+        chat = load_chat(root, chat_id)
+        state = init_or_load_state(root, persist_if_missing=True)
+
+        eff_role = role_override or str(chat.get("role") or "leader")
+        eff_transport = claude_transport or str(state.get("claude_transport", "auto"))
+        eff_neon = (
+            frontend_fallback_neon
+            if frontend_fallback_neon is not None
+            else bool(state.get("frontend_fallback_neon", False))
+        )
+
+        routing_state = {
+            **state,
+            "claude_transport": eff_transport,
+            "frontend_fallback_neon": eff_neon,
+        }
+
+        prev_snapshot = chat.get("last_injected_routing")
+        if eff_role == "leader":
+            routing_block = build_stage_routing_prompt_block(
+                routing_state, previous_snapshot=prev_snapshot
+            )
+            if prev_snapshot is None:
+                injected_routing_mode = "full" if routing_block else "none"
+            else:
+                injected_routing_mode = "delta" if routing_block else "none"
+            next_snapshot = (
+                extract_routing_snapshot(routing_state)
+                if routing_block
+                else prev_snapshot
+            )
+        else:
+            routing_block = ""
+            injected_routing_mode = "none"
+            next_snapshot = prev_snapshot
+
+        resume_thread_id: str | None = None
+        if chat.get("thread_id") and chat.get("thread_role") in (None, eff_role):
+            resume_thread_id = str(chat["thread_id"])
+
+        now = utc_now()
+        user_msg_id = f"msg_{uuid.uuid4().hex[:12]}"
+        assistant_msg_id = f"msg_{uuid.uuid4().hex[:12]}"
+        user_message: dict[str, Any] = {
+            "id": user_msg_id,
+            "sender": "user",
+            "content": content,
+            "role": eff_role,
+            "created_at": now,
+        }
+        assistant_holder: dict[str, Any] = {}
+
+        def _before_start(job: JobRecord) -> None:
+            assistant_msg: dict[str, Any] = {
+                "id": assistant_msg_id,
+                "sender": "assistant",
+                "content": "",
+                "status": "running",
+                "job_id": job.job_id,
+                "role": job.role,
+                "transport": job.transport,
+                "model": job.model,
+                "effort": job.effort,
+                "injected_routing_mode": injected_routing_mode,
+                "log_count": 0,
+                "exit_code": None,
+                "thread_id": None,
+                "error": None,
+                "created_at": now,
+                "finished_at": None,
+            }
+
+            def _append_messages(c: dict[str, Any]) -> None:
+                c["messages"].append(user_message)
+                c["messages"].append(assistant_msg)
+                c["active_job_id"] = job.job_id
+                if eff_role == "leader" and routing_block:
+                    c["last_injected_routing"] = next_snapshot
+
+            updated_chat = mutate_chat(root, chat_id, _append_messages)
+            assistant_holder["message"] = assistant_msg
+            self._event_bus.publish(
+                "chat_updated",
+                {
+                    "project_path": str(root),
+                    "chat_id": chat_id,
+                    "action": "message_started",
+                    "chat": chat_to_summary(updated_chat),
+                    "message": assistant_msg,
+                },
+            )
+
+        def _on_complete(job: JobRecord) -> None:
+            with job.lock:
+                logs_snapshot = list(job.logs)
+                final_status = job.status
+                final_rc = job.exit_code
+                final_tid = job.thread_id
+                final_err = job.error
+                final_finished = job.finished_at
+
+            output_text = extract_assistant_output(
+                logs_snapshot, status=final_status, error=final_err
+            )
+            finalized_msg_holder: dict[str, Any] = {}
+
+            def _finalize(c: dict[str, Any]) -> None:
+                for msg in reversed(c["messages"]):
+                    if msg.get("id") == assistant_msg_id:
+                        msg["content"] = output_text
+                        msg["status"] = final_status
+                        msg["log_count"] = len(logs_snapshot)
+                        msg["exit_code"] = final_rc
+                        msg["thread_id"] = final_tid
+                        msg["error"] = final_err
+                        msg["finished_at"] = final_finished
+                        finalized_msg_holder["message"] = dict(msg)
+                        break
+                if c.get("active_job_id") == job.job_id:
+                    c["active_job_id"] = None
+                if final_tid:
+                    c["thread_id"] = final_tid
+                    c["thread_role"] = job.role
+
+            try:
+                updated_chat = mutate_chat(root, chat_id, _finalize)
+            except FileNotFoundError:
+                return
+
+            self._event_bus.publish(
+                "chat_updated",
+                {
+                    "project_path": str(root),
+                    "chat_id": chat_id,
+                    "action": "message_finished",
+                    "chat": chat_to_summary(updated_chat),
+                    "message": finalized_msg_holder.get("message"),
+                },
+            )
+
+        job_summary = self.start_job(
+            role=eff_role,
+            prompt=content,
+            project_root=root,
+            usage=usage,
+            claude_transport=eff_transport,
+            allow_neon_fallback=eff_neon,
+            model_override=model_override,
+            effort_override=effort_override,
+            resume_thread_id=resume_thread_id,
+            inject_routing_block=routing_block,
+            auto_inject_routing=False,
+            chat_id=chat_id,
+            assistant_message_id=assistant_msg_id,
+            before_start=_before_start,
+            on_complete=_on_complete,
+        )
+
+        return {
+            "chat_id": chat_id,
+            "user_message": user_message,
+            "assistant_message": assistant_holder["message"],
+            "job": job_summary,
+            "injected_routing_mode": injected_routing_mode,
+            "injected_routing_preview": routing_block,
+        }
 
     def _run_single_spec(
         self,
@@ -1216,7 +1716,7 @@ class JobManager:
         self._append_log(
             job,
             "system",
-            f"Starting role={job.role} transport={job.transport} model={job.model} ({job.fallback_reason})",
+            f"Starting role={job.role} transport={job.transport} model={job.model} effort={job.effort} ({job.fallback_reason})",
         )
 
         exit_codes: list[int] = []
@@ -1269,6 +1769,9 @@ class JobManager:
                 "status": job.status,
                 "transport": job.transport,
                 "model": job.model,
+                "effort": job.effort,
+                "injected_routing": job.injected_routing,
+                "chat_id": job.chat_id,
                 "fallback_used": job.fallback_used,
                 "exit_code": job.exit_code,
                 "started_at": job.started_at,
@@ -1284,6 +1787,12 @@ class JobManager:
             self._event_bus.publish("state_updated", updated_state)
         except Exception as exc:
             self._append_log(job, "stderr", f"Warning: failed to update STATE.json: {exc}")
+
+        if job.on_complete is not None:
+            try:
+                job.on_complete(job)
+            except Exception as exc:
+                self._append_log(job, "stderr", f"Warning: chat completion callback failed: {exc}")
 
         self._emit_job_event(job, "done", summary)
         self._event_bus.publish("job_finished", summary)

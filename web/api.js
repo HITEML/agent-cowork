@@ -1,5 +1,5 @@
 /**
- * Typed Fetch + SSE client strictly matching server/openapi_contract.json.
+ * Typed Fetch + SSE client strictly matching server/openapi_contract.json (v3.0.0).
  */
 
 export class ApiError extends Error {
@@ -73,8 +73,7 @@ export const api = {
 
   /**
    * Note: POST /api/projects/attach may return HTTP 500 with a structured
-   * ProjectAttachResponse containing stdout/stderr/returncode. We return
-   * `{ status, data }` so the UI can display script output in both cases.
+   * ProjectAttachResponse containing stdout/stderr/returncode.
    */
   async attachProject({
     project_path,
@@ -123,6 +122,17 @@ export const api = {
     });
   },
 
+  updateConfig(payload) {
+    return requestJson("/api/state/config", {
+      method: "PATCH",
+      body: payload,
+    });
+  },
+
+  getModels() {
+    return requestJson("/api/models");
+  },
+
   getQuota(refresh = false) {
     const url = refresh ? "/api/quota?refresh=1" : "/api/quota";
     return requestJson(url);
@@ -169,6 +179,43 @@ export const api = {
   cancelJob(jobId) {
     return requestJson(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, {
       method: "POST",
+    });
+  },
+
+  // ─── Multi-Session Chat API (v3.0.0) ─────────────────────────────────────
+
+  listChats() {
+    return requestJson("/api/chats");
+  },
+
+  createChat(payload = {}) {
+    return requestJson("/api/chats", {
+      method: "POST",
+      body: payload,
+    });
+  },
+
+  getChat(chatId) {
+    return requestJson(`/api/chats/${encodeURIComponent(chatId)}`);
+  },
+
+  updateChat(chatId, payload) {
+    return requestJson(`/api/chats/${encodeURIComponent(chatId)}`, {
+      method: "PATCH",
+      body: payload,
+    });
+  },
+
+  deleteChat(chatId) {
+    return requestJson(`/api/chats/${encodeURIComponent(chatId)}`, {
+      method: "DELETE",
+    });
+  },
+
+  sendChatMessage(chatId, payload) {
+    return requestJson(`/api/chats/${encodeURIComponent(chatId)}/messages`, {
+      method: "POST",
+      body: payload,
     });
   },
 };
@@ -232,6 +279,7 @@ export function createGlobalEventClient(handlers = {}) {
     "state_updated",
     "quota_updated",
     "artifact_updated",
+    "chat_updated",
     "job_started",
     "job_updated",
     "job_finished",
