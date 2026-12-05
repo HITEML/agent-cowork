@@ -1,0 +1,950 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "dev-cowork Local Web Control Plane API",
+    "version": "1.0.0",
+    "description": "Local-only (127.0.0.1:8765) REST + SSE API contract for the dev-cowork five-role (six-specialty) multi-agent engineering control plane."
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:8765",
+      "description": "Local loopback control plane server"
+    }
+  ],
+  "paths": {
+    "/api/health": {
+      "get": {
+        "operationId": "getHealth",
+        "summary": "Health check and discovered local CLI binaries",
+        "responses": {
+          "200": {
+            "description": "Server is healthy",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HealthResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects": {
+      "get": {
+        "operationId": "listProjects",
+        "summary": "List known/recent projects and active selection",
+        "responses": {
+          "200": {
+            "description": "Project list",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ProjectsResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/select": {
+      "post": {
+        "operationId": "selectProject",
+        "summary": "Select an existing local directory as the active cowork project",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ProjectSelectRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Active project selected and STATE.json initialized/loaded",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ProjectSelectResponse" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error400" },
+          "403": { "$ref": "#/components/responses/Error403" },
+          "404": { "$ref": "#/components/responses/Error404" }
+        }
+      }
+    },
+    "/api/projects/attach": {
+      "post": {
+        "operationId": "attachProject",
+        "summary": "Run tools/attach_cowork.ps1 to mount dev-cowork into a target project",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ProjectAttachRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Project attached successfully",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ProjectAttachResponse" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error400" },
+          "403": { "$ref": "#/components/responses/Error403" },
+          "500": {
+            "description": "Attach script returned non-zero exit code",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ProjectAttachResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/state": {
+      "get": {
+        "operationId": "getState",
+        "summary": "Read active project .cowork/STATE.json with computed transport routing",
+        "responses": {
+          "200": {
+            "description": "Current project state",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/StateWithRoutingResponse" }
+              }
+            }
+          },
+          "409": { "$ref": "#/components/responses/Error409" }
+        }
+      }
+    },
+    "/api/state/config": {
+      "patch": {
+        "operationId": "patchStateConfig",
+        "summary": "Update active_leader, claude_transport, frontend_fallback_neon, or stage_status atomically",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/StateConfigPatchRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated state and routing",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/StateWithRoutingResponse" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error400" },
+          "409": { "$ref": "#/components/responses/Error409" }
+        }
+      }
+    },
+    "/api/quota": {
+      "get": {
+        "operationId": "getQuota",
+        "summary": "Get Antigravity quota pools (cached by default; pass refresh=1 to run agy usage)",
+        "parameters": [
+          {
+            "name": "refresh",
+            "in": "query",
+            "required": false,
+            "description": "Set to 1 or true to execute zero-token `agy usage` refresh",
+            "schema": { "type": "string", "enum": ["0", "1", "true", "false"] }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Quota snapshot and computed Claude transport routing",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/QuotaResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/artifacts": {
+      "get": {
+        "operationId": "listArtifacts",
+        "summary": "List metadata for all whitelisted .cowork/ artifacts",
+        "responses": {
+          "200": {
+            "description": "Artifact metadata list",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ArtifactsListResponse" }
+              }
+            }
+          },
+          "409": { "$ref": "#/components/responses/Error409" }
+        }
+      }
+    },
+    "/api/artifacts/{name}": {
+      "get": {
+        "operationId": "getArtifact",
+        "summary": "Read one whitelisted .cowork/ artifact",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ArtifactName" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Artifact content and metadata",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ArtifactDetail" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error400" },
+          "403": { "$ref": "#/components/responses/Error403" },
+          "409": { "$ref": "#/components/responses/Error409" }
+        }
+      },
+      "put": {
+        "operationId": "putArtifact",
+        "summary": "Atomically write one whitelisted .cowork/ artifact",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ArtifactName" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ArtifactWriteRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Saved artifact content and updated metadata",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ArtifactDetail" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error400" },
+          "403": { "$ref": "#/components/responses/Error403" },
+          "409": { "$ref": "#/components/responses/Error409" }
+        }
+      }
+    },
+    "/api/git/status": {
+      "get": {
+        "operationId": "getGitStatus",
+        "summary": "Read-only git status --short --branch and git diff --stat for active project",
+        "responses": {
+          "200": {
+            "description": "Git status and diff summary",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/GitStatusResponse" }
+              }
+            }
+          },
+          "409": { "$ref": "#/components/responses/Error409" }
+        }
+      }
+    },
+    "/api/review/tags": {
+      "get": {
+        "operationId": "getReviewTags",
+        "summary": "Parse [FRONTEND]/[BACKEND]/[DOC]/[DESIGN] actionable fix items from 05_REVIEW_REPORT.md",
+        "responses": {
+          "200": {
+            "description": "Structured review triage tags",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ReviewTagsResponse" }
+              }
+            }
+          },
+          "409": { "$ref": "#/components/responses/Error409" }
+        }
+      }
+    },
+    "/api/jobs": {
+      "get": {
+        "operationId": "listJobs",
+        "summary": "List recent/running jobs (scoped to active project by default unless all=1)",
+        "parameters": [
+          {
+            "name": "project_path",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "all",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "string", "enum": ["0", "1", "true", "false"] }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Jobs list sorted newest first",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/JobsListResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/run": {
+      "post": {
+        "operationId": "runJob",
+        "summary": "Launch an asynchronous role CLI job",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/JobRunRequest" }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Job accepted and started",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/JobSummary" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error400" },
+          "403": { "$ref": "#/components/responses/Error403" },
+          "404": { "$ref": "#/components/responses/Error404" },
+          "409": { "$ref": "#/components/responses/Error409" }
+        }
+      }
+    },
+    "/api/jobs/{job_id}/cancel": {
+      "post": {
+        "operationId": "cancelJob",
+        "summary": "Cancel a running job and terminate its subprocess(es)",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Updated job summary",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/JobSummary" }
+              }
+            }
+          },
+          "404": { "$ref": "#/components/responses/Error404" }
+        }
+      }
+    },
+    "/api/jobs/{job_id}/stream": {
+      "get": {
+        "operationId": "streamJob",
+        "summary": "Server-Sent Events stream of job status, stdout/stderr log lines, and completion",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "since_seq",
+            "in": "query",
+            "required": false,
+            "description": "Only replay log entries with seq > since_seq",
+            "schema": { "type": "integer", "minimum": 0, "default": 0 }
+          }
+        ],
+        "x-sse-events": {
+          "status": { "$ref": "#/components/schemas/JobSummary" },
+          "log": { "$ref": "#/components/schemas/JobLogEntry" },
+          "done": { "$ref": "#/components/schemas/JobSummary" }
+        },
+        "responses": {
+          "200": {
+            "description": "text/event-stream SSE feed emitting `status`, `log`, and terminal `done` events",
+            "content": {
+              "text/event-stream": {
+                "schema": { "type": "string" }
+              }
+            }
+          },
+          "404": { "$ref": "#/components/responses/Error404" }
+        }
+      }
+    },
+    "/api/events": {
+      "get": {
+        "operationId": "streamGlobalEvents",
+        "summary": "Global Server-Sent Events stream for state, project, quota, artifact, and job notifications",
+        "parameters": [
+          {
+            "name": "once",
+            "in": "query",
+            "required": false,
+            "description": "If 1/true, emit the initial `connected` event and close immediately (useful for health checks/tests)",
+            "schema": { "type": "string", "enum": ["0", "1", "true", "false"] }
+          }
+        ],
+        "x-sse-events": {
+          "connected": { "$ref": "#/components/schemas/GlobalConnectedEvent" },
+          "project_changed": { "$ref": "#/components/schemas/ProjectSelectResponse" },
+          "state_updated": { "$ref": "#/components/schemas/StateWithRoutingResponse" },
+          "quota_updated": { "$ref": "#/components/schemas/QuotaResponse" },
+          "artifact_updated": { "$ref": "#/components/schemas/ArtifactUpdatedEvent" },
+          "job_started": { "$ref": "#/components/schemas/JobSummary" },
+          "job_updated": { "$ref": "#/components/schemas/JobSummary" },
+          "job_finished": { "$ref": "#/components/schemas/JobSummary" }
+        },
+        "responses": {
+          "200": {
+            "description": "text/event-stream global control plane events",
+            "content": {
+              "text/event-stream": {
+                "schema": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/openapi.json": {
+      "get": {
+        "operationId": "getOpenApiContract",
+        "summary": "Serve this frozen OpenAPI 3.1 contract document",
+        "responses": {
+          "200": {
+            "description": "OpenAPI 3.1 JSON document",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object" }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "responses": {
+      "Error400": {
+        "description": "Bad request / validation error",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+          }
+        }
+      },
+      "Error403": {
+        "description": "Forbidden / path traversal blocked",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+          }
+        }
+      },
+      "Error404": {
+        "description": "Resource not found",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+          }
+        }
+      },
+      "Error409": {
+        "description": "Conflict / no active project selected",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "ErrorResponse": {
+        "type": "object",
+        "required": ["error", "detail"],
+        "properties": {
+          "error": { "type": "string" },
+          "detail": { "type": "string" }
+        }
+      },
+      "LeaderHost": {
+        "type": "string",
+        "enum": ["codex", "antigravity", "claude"]
+      },
+      "ClaudeTransportMode": {
+        "type": "string",
+        "enum": ["auto", "agy", "claude-review"]
+      },
+      "RoleName": {
+        "type": "string",
+        "enum": [
+          "leader",
+          "designer",
+          "operator_backend",
+          "operator_frontend",
+          "writer",
+          "reviewer_claude",
+          "reviewer_gpt",
+          "reviewer_dual"
+        ]
+      },
+      "StageStatus": {
+        "type": "string",
+        "enum": ["idle", "pending", "running", "passed", "failed", "cancelled", "rework", "skipped"]
+      },
+      "ArtifactName": {
+        "type": "string",
+        "enum": [
+          "01_TASK_BRIEF.md",
+          "02_DESIGN_SPEC.md",
+          "API_CONTRACT.json",
+          "03_IMPL_BACKEND.md",
+          "03_IMPL_FRONTEND.md",
+          "04_DOCS_LOG.md",
+          "05_REVIEW_REPORT.md",
+          "STATE.json"
+        ]
+      },
+      "HealthResponse": {
+        "type": "object",
+        "required": ["status", "version", "host_binding", "active_project", "binaries", "server_time"],
+        "properties": {
+          "status": { "type": "string", "const": "ok" },
+          "version": { "type": "string" },
+          "host_binding": { "type": "string" },
+          "active_project": { "type": ["string", "null"] },
+          "binaries": {
+            "type": "object",
+            "required": ["python", "codex", "agy", "claude"],
+            "properties": {
+              "python": { "type": ["string", "null"] },
+              "codex": { "type": ["string", "null"] },
+              "agy": { "type": ["string", "null"] },
+              "claude": { "type": ["string", "null"] }
+            }
+          },
+          "server_time": { "type": "string", "format": "date-time" }
+        }
+      },
+      "ProjectInfo": {
+        "type": "object",
+        "required": ["path", "name", "attached", "has_state", "has_git", "last_used_at"],
+        "properties": {
+          "path": { "type": "string" },
+          "name": { "type": "string" },
+          "attached": { "type": "boolean" },
+          "has_state": { "type": "boolean" },
+          "has_git": { "type": "boolean" },
+          "last_used_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "ProjectsResponse": {
+        "type": "object",
+        "required": ["active_project", "projects"],
+        "properties": {
+          "active_project": { "type": ["string", "null"] },
+          "projects": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ProjectInfo" }
+          }
+        }
+      },
+      "ProjectSelectRequest": {
+        "type": "object",
+        "required": ["project_path"],
+        "properties": {
+          "project_path": { "type": "string" }
+        }
+      },
+      "ProjectSelectResponse": {
+        "type": "object",
+        "required": ["active_project", "project", "state", "routing"],
+        "properties": {
+          "active_project": { "type": "string" },
+          "project": { "$ref": "#/components/schemas/ProjectInfo" },
+          "state": { "$ref": "#/components/schemas/CoworkState" },
+          "routing": { "$ref": "#/components/schemas/RoutingMap" }
+        }
+      },
+      "ProjectAttachRequest": {
+        "type": "object",
+        "required": ["project_path"],
+        "properties": {
+          "project_path": { "type": "string" },
+          "default_leader": {
+            "type": "string",
+            "enum": ["auto", "codex", "antigravity", "claude"],
+            "default": "auto"
+          },
+          "force_config": { "type": "boolean", "default": false },
+          "trust_in_codex": { "type": "boolean", "default": false },
+          "select": { "type": "boolean", "default": true }
+        }
+      },
+      "ProjectAttachResponse": {
+        "type": "object",
+        "required": ["ok", "project_path", "returncode", "stdout", "stderr", "attached", "state"],
+        "properties": {
+          "ok": { "type": "boolean" },
+          "project_path": { "type": "string" },
+          "returncode": { "type": "integer" },
+          "stdout": { "type": "string" },
+          "stderr": { "type": "string" },
+          "attached": { "type": "boolean" },
+          "state": {
+            "oneOf": [
+              { "$ref": "#/components/schemas/CoworkState" },
+              { "type": "null" }
+            ]
+          }
+        }
+      },
+      "TransportDecision": {
+        "type": "object",
+        "required": ["mode", "transport", "model", "fallback_used", "quota_ok", "reason"],
+        "properties": {
+          "mode": { "$ref": "#/components/schemas/ClaudeTransportMode" },
+          "transport": { "type": "string", "enum": ["antigravity-exec", "claude-review"] },
+          "model": { "type": "string" },
+          "fallback_used": { "type": "boolean" },
+          "quota_ok": { "type": "boolean" },
+          "reason": { "type": "string" }
+        }
+      },
+      "RoutingMap": {
+        "type": "object",
+        "required": ["designer", "operator_frontend", "reviewer_claude"],
+        "properties": {
+          "designer": { "$ref": "#/components/schemas/TransportDecision" },
+          "operator_frontend": { "$ref": "#/components/schemas/TransportDecision" },
+          "reviewer_claude": { "$ref": "#/components/schemas/TransportDecision" }
+        }
+      },
+      "CoworkState": {
+        "type": "object",
+        "required": [
+          "schema_version",
+          "project_path",
+          "active_leader",
+          "claude_transport",
+          "frontend_fallback_neon",
+          "stage_status",
+          "threads",
+          "history",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "schema_version": { "type": "string" },
+          "project_path": { "type": ["string", "null"] },
+          "active_leader": { "$ref": "#/components/schemas/LeaderHost" },
+          "claude_transport": { "$ref": "#/components/schemas/ClaudeTransportMode" },
+          "frontend_fallback_neon": { "type": "boolean" },
+          "stage_status": {
+            "type": "object",
+            "additionalProperties": { "$ref": "#/components/schemas/StageStatus" }
+          },
+          "threads": {
+            "type": "object",
+            "additionalProperties": { "type": "string" }
+          },
+          "history": {
+            "type": "array",
+            "items": { "type": "object", "additionalProperties": true }
+          },
+          "created_at": { "type": ["string", "null"], "format": "date-time" },
+          "updated_at": { "type": ["string", "null"], "format": "date-time" }
+        }
+      },
+      "StateWithRoutingResponse": {
+        "allOf": [
+          { "$ref": "#/components/schemas/CoworkState" },
+          {
+            "type": "object",
+            "required": ["routing"],
+            "properties": {
+              "routing": { "$ref": "#/components/schemas/RoutingMap" }
+            }
+          }
+        ]
+      },
+      "StateConfigPatchRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "active_leader": { "$ref": "#/components/schemas/LeaderHost" },
+          "claude_transport": { "$ref": "#/components/schemas/ClaudeTransportMode" },
+          "frontend_fallback_neon": { "type": "boolean" },
+          "stage_status": {
+            "type": "object",
+            "additionalProperties": { "$ref": "#/components/schemas/StageStatus" }
+          }
+        }
+      },
+      "QuotaPool": {
+        "type": "object",
+        "required": ["5h_pct", "5h_reset", "weekly_pct", "weekly_reset"],
+        "properties": {
+          "5h_pct": { "type": ["number", "null"] },
+          "5h_reset": { "type": ["string", "null"], "format": "date-time" },
+          "weekly_pct": { "type": ["number", "null"] },
+          "weekly_reset": { "type": ["string", "null"], "format": "date-time" }
+        }
+      },
+      "QuotaResponse": {
+        "type": "object",
+        "required": ["available", "checked_at", "cached", "gemini", "claude_gpt", "raw", "error", "routing"],
+        "properties": {
+          "available": { "type": "boolean" },
+          "checked_at": { "type": ["string", "null"], "format": "date-time" },
+          "cached": { "type": "boolean" },
+          "gemini": { "$ref": "#/components/schemas/QuotaPool" },
+          "claude_gpt": { "$ref": "#/components/schemas/QuotaPool" },
+          "raw": { "type": "string" },
+          "error": { "type": ["string", "null"] },
+          "routing": { "$ref": "#/components/schemas/RoutingMap" }
+        }
+      },
+      "ArtifactMeta": {
+        "type": "object",
+        "required": ["name", "exists", "size_bytes", "updated_at", "kind"],
+        "properties": {
+          "name": { "$ref": "#/components/schemas/ArtifactName" },
+          "exists": { "type": "boolean" },
+          "size_bytes": { "type": "integer", "minimum": 0 },
+          "updated_at": { "type": ["string", "null"], "format": "date-time" },
+          "kind": { "type": "string", "enum": ["markdown", "json"] }
+        }
+      },
+      "ArtifactsListResponse": {
+        "type": "object",
+        "required": ["project_path", "artifacts"],
+        "properties": {
+          "project_path": { "type": "string" },
+          "artifacts": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ArtifactMeta" }
+          }
+        }
+      },
+      "ArtifactDetail": {
+        "allOf": [
+          { "$ref": "#/components/schemas/ArtifactMeta" },
+          {
+            "type": "object",
+            "required": ["content"],
+            "properties": {
+              "content": { "type": "string" }
+            }
+          }
+        ]
+      },
+      "ArtifactWriteRequest": {
+        "type": "object",
+        "required": ["content"],
+        "properties": {
+          "content": { "type": "string" }
+        }
+      },
+      "ArtifactUpdatedEvent": {
+        "type": "object",
+        "required": ["project_path", "name", "size_bytes", "updated_at"],
+        "properties": {
+          "project_path": { "type": "string" },
+          "name": { "$ref": "#/components/schemas/ArtifactName" },
+          "size_bytes": { "type": "integer" },
+          "updated_at": { "type": ["string", "null"], "format": "date-time" }
+        }
+      },
+      "GitEntry": {
+        "type": "object",
+        "required": ["code", "path"],
+        "properties": {
+          "code": { "type": "string" },
+          "path": { "type": "string" }
+        }
+      },
+      "GitStatusResponse": {
+        "type": "object",
+        "required": ["project_path", "is_git_repo", "branch", "dirty", "entries", "status_raw", "diff_stat", "error"],
+        "properties": {
+          "project_path": { "type": "string" },
+          "is_git_repo": { "type": "boolean" },
+          "branch": { "type": ["string", "null"] },
+          "dirty": { "type": "boolean" },
+          "entries": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/GitEntry" }
+          },
+          "status_raw": { "type": "string" },
+          "diff_stat": { "type": "string" },
+          "error": { "type": ["string", "null"] }
+        }
+      },
+      "ReviewTagItem": {
+        "type": "object",
+        "required": ["id", "tag", "severity", "summary", "line", "target_role", "status", "location", "source_reviewer"],
+        "properties": {
+          "id": { "type": "string" },
+          "tag": { "type": "string", "enum": ["FRONTEND", "BACKEND", "DOC", "DESIGN"] },
+          "severity": { "type": "string", "enum": ["BLOCKER", "MAJOR", "MINOR", "INFO"] },
+          "summary": { "type": "string" },
+          "line": { "type": "integer", "minimum": 1 },
+          "target_role": { "$ref": "#/components/schemas/RoleName" },
+          "status": { "type": "string" },
+          "location": { "type": ["string", "null"] },
+          "source_reviewer": { "type": ["string", "null"] }
+        }
+      },
+      "ReviewTagsResponse": {
+        "type": "object",
+        "required": ["project_path", "exists", "total", "counts", "items"],
+        "properties": {
+          "project_path": { "type": "string" },
+          "exists": { "type": "boolean" },
+          "total": { "type": "integer", "minimum": 0 },
+          "counts": {
+            "type": "object",
+            "required": ["FRONTEND", "BACKEND", "DOC", "DESIGN"],
+            "properties": {
+              "FRONTEND": { "type": "integer", "minimum": 0 },
+              "BACKEND": { "type": "integer", "minimum": 0 },
+              "DOC": { "type": "integer", "minimum": 0 },
+              "DESIGN": { "type": "integer", "minimum": 0 }
+            }
+          },
+          "items": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ReviewTagItem" }
+          }
+        }
+      },
+      "JobRunRequest": {
+        "type": "object",
+        "required": ["role", "prompt"],
+        "properties": {
+          "role": { "$ref": "#/components/schemas/RoleName" },
+          "prompt": { "type": "string", "minLength": 1 },
+          "project_path": { "type": "string" },
+          "model": { "type": "string" },
+          "claude_transport": { "$ref": "#/components/schemas/ClaudeTransportMode" },
+          "allow_neon_fallback": { "type": "boolean" },
+          "review_tag_id": { "type": "string" }
+        }
+      },
+      "JobSummary": {
+        "type": "object",
+        "required": [
+          "job_id",
+          "role",
+          "status",
+          "project_path",
+          "prompt_preview",
+          "transport",
+          "model",
+          "fallback_used",
+          "fallback_reason",
+          "commands",
+          "created_at",
+          "started_at",
+          "finished_at",
+          "exit_code",
+          "thread_id",
+          "error",
+          "review_tag_id",
+          "log_count",
+          "stream_url"
+        ],
+        "properties": {
+          "job_id": { "type": "string" },
+          "role": { "$ref": "#/components/schemas/RoleName" },
+          "status": { "type": "string", "enum": ["queued", "running", "completed", "failed", "cancelled"] },
+          "project_path": { "type": "string" },
+          "prompt_preview": { "type": "string" },
+          "transport": { "type": "string" },
+          "model": { "type": "string" },
+          "fallback_used": { "type": "boolean" },
+          "fallback_reason": { "type": "string" },
+          "commands": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": { "type": "string" }
+            }
+          },
+          "created_at": { "type": "string", "format": "date-time" },
+          "started_at": { "type": ["string", "null"], "format": "date-time" },
+          "finished_at": { "type": ["string", "null"], "format": "date-time" },
+          "exit_code": { "type": ["integer", "null"] },
+          "thread_id": { "type": ["string", "null"] },
+          "error": { "type": ["string", "null"] },
+          "review_tag_id": { "type": ["string", "null"] },
+          "log_count": { "type": "integer", "minimum": 0 },
+          "stream_url": { "type": "string" }
+        }
+      },
+      "JobsListResponse": {
+        "type": "object",
+        "required": ["jobs"],
+        "properties": {
+          "jobs": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/JobSummary" }
+          }
+        }
+      },
+      "JobLogEntry": {
+        "type": "object",
+        "required": ["seq", "ts", "stream", "text"],
+        "properties": {
+          "seq": { "type": "integer", "minimum": 1 },
+          "ts": { "type": "string", "format": "date-time" },
+          "stream": { "type": "string", "enum": ["stdout", "stderr", "system"] },
+          "text": { "type": "string" }
+        }
+      },
+      "GlobalConnectedEvent": {
+        "type": "object",
+        "required": ["active_project", "state", "server_time"],
+        "properties": {
+          "active_project": { "type": ["string", "null"] },
+          "state": { "$ref": "#/components/schemas/CoworkState" },
+          "server_time": { "type": "string", "format": "date-time" }
+        }
+      }
+    }
+  }
+}

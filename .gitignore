@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# Local runtime & mounted host configs
+.cowork/
+.claude-profiles/
+.codex/
+.agents/
+.mcp.json
+
+# Temp files
+.tmp*
+*.tmp
+.DS_Store
+Thumbs.db

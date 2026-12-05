@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>dev-cowork Control Plane (Backend Ready)</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0c1118;
+      --card: #131b26;
+      --border: #253347;
+      --text: #e6edf3;
+      --muted: #8b9bb4;
+      --accent: #38bdf8;
+      --ok: #34d399;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background: radial-gradient(circle at top, #152238 0%, var(--bg) 60%);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      padding: 24px;
+    }
+    main {
+      max-width: 640px;
+      width: 100%;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 28px 32px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--ok);
+      background: rgba(52, 211, 153, 0.12);
+      border: 1px solid rgba(52, 211, 153, 0.35);
+      border-radius: 999px;
+      padding: 4px 12px;
+    }
+    h1 { margin: 16px 0 10px; font-size: 22px; }
+    p { margin: 0 0 14px; line-height: 1.65; color: var(--muted); }
+    .links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 20px;
+    }
+    a {
+      color: var(--accent);
+      text-decoration: none;
+      font-size: 13px;
+      padding: 8px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: rgba(56, 189, 248, 0.07);
+    }
+    a:hover { border-color: var(--accent); }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      color: var(--text);
+      background: rgba(255, 255, 255, 0.06);
+      padding: 2px 6px;
+      border-radius: 5px;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <span class="badge">● Local Backend Online (127.0.0.1)</span>
+    <h1>dev-cowork Web 控制面后端已就绪</h1>
+    <p>
+      Starlette + Uvicorn 控制面 API 与 SSE 事件流已运行，完整前端 UI 等待 Antigravity
+      <code>claude-opus-5-5-high</code> 在 5h 额度重置后依据
+      <code>web/FRONTEND_SPEC.md</code> 与 <code>server/openapi_contract.json</code> 构建。
+    </p>
+    <p>
+      当前仅监听本机回环地址 <code>127.0.0.1</code>，所有产物读写均受
+      <code>.cowork/</code> 白名单与防目录穿越保护。
+    </p>
+    <div class="links">
+      <a href="/api/health">GET /api/health</a>
+      <a href="/api/openapi.json">GET /api/openapi.json</a>
+      <a href="/api/quota">GET /api/quota</a>
+      <a href="/api/projects">GET /api/projects</a>
+    </div>
+  </main>
+</body>
+</html>

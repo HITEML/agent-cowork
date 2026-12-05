@@ -1,0 +1,169 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dev-cowork.local/schemas/state.schema.json",
+  "title": "Dev-Cowork Workflow State",
+  "description": "Machine-readable state file stored at .cowork/STATE.json for resumable five-role multi-agent orchestration.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "task_id",
+    "host_leader",
+    "triage_tier",
+    "phase",
+    "claude_transport",
+    "updated_at"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "task_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "title": {
+      "type": "string"
+    },
+    "host_leader": {
+      "type": "string",
+      "enum": ["codex", "antigravity", "claude"]
+    },
+    "triage_tier": {
+      "type": "string",
+      "enum": ["small", "medium", "large"]
+    },
+    "phase": {
+      "type": "string",
+      "enum": [
+        "triage",
+        "design",
+        "implement",
+        "docs",
+        "review",
+        "rework",
+        "done",
+        "blocked"
+      ]
+    },
+    "claude_transport": {
+      "type": "object",
+      "required": ["policy", "active"],
+      "properties": {
+        "policy": {
+          "type": "string",
+          "enum": ["auto", "agy", "claude-review"]
+        },
+        "active": {
+          "type": "string",
+          "enum": ["native-host", "agy", "claude-review", "gemini-fallback"]
+        },
+        "last_quota_check_at": {
+          "type": ["string", "null"],
+          "format": "date-time"
+        },
+        "agy_5h_remaining_pct": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "maximum": 100
+        },
+        "agy_weekly_remaining_pct": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "maximum": 100
+        },
+        "fallback_reason": {
+          "type": ["string", "null"]
+        }
+      }
+    },
+    "design": {
+      "type": "object",
+      "properties": {
+        "frozen": { "type": "boolean" },
+        "spec_path": { "type": "string" },
+        "contract_path": { "type": "string" },
+        "designer_thread_id": { "type": ["string", "null"] },
+        "cross_designer_thread_id": { "type": ["string", "null"] }
+      }
+    },
+    "operators": {
+      "type": "object",
+      "properties": {
+        "backend": {
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": ["pending", "running", "passed", "failed", "rework", "skipped"]
+            },
+            "worktree": { "type": ["string", "null"] },
+            "branch": { "type": ["string", "null"] },
+            "thread_id": { "type": ["string", "null"] },
+            "gate_passed": { "type": "boolean" }
+          }
+        },
+        "frontend": {
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": ["pending", "running", "passed", "failed", "rework", "skipped"]
+            },
+            "transport": {
+              "type": ["string", "null"],
+              "enum": ["native-host", "agy", "claude-review", "gemini-fallback", null]
+            },
+            "worktree": { "type": ["string", "null"] },
+            "branch": { "type": ["string", "null"] },
+            "thread_id": { "type": ["string", "null"] },
+            "gate_passed": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "writer": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["pending", "running", "passed", "failed", "rework", "skipped"]
+        },
+        "backend": {
+          "type": ["string", "null"],
+          "enum": ["antigravity", "gemini-api", "native-host", null]
+        },
+        "thread_id": { "type": ["string", "null"] },
+        "diff_guard_passed": { "type": "boolean" }
+      }
+    },
+    "review": {
+      "type": "object",
+      "properties": {
+        "round": { "type": "integer", "minimum": 0 },
+        "verdict": {
+          "type": ["string", "null"],
+          "enum": ["APPROVE", "REQUEST_CHANGES", "BLOCKED", null]
+        },
+        "claude_thread_id": { "type": ["string", "null"] },
+        "gpt_thread_id": { "type": ["string", "null"] },
+        "open_tags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["FRONTEND", "BACKEND", "DOC", "DESIGN"]
+          }
+        }
+      }
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "updated_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}
